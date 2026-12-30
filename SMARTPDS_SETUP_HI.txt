@@ -1,0 +1,24 @@
+SMARTPDS COOKIE SETUP
+
+1. Vercel Project -> Settings -> Environment Variables खोलें.
+2. Production में SMARTPDS_COOKIE नाम का variable रखें.
+3. Value में नया/current session इस format में डालें:
+   JSESSIONID=YOUR_CURRENT_SESSION_VALUE
+
+   यदि केवल session value paste करेंगे, backend अपने-आप JSESSIONID= जोड़ देगा.
+   Cookie को source code में hard-code नहीं किया गया है.
+
+4. Save करने के बाद नया Production Deployment करें.
+5. Deploy होने पर /api/health खोलें. यह केवल बताता है कि variable सेट है या नहीं.
+   यह session की वैधता की पुष्टि नहीं करता.
+
+IMPORTANT
+- ZIP में पुरानी/exposed JSESSIONID value शामिल नहीं है.
+- Chat में साझा की गई session ID को compromised मानें और नया session लें.
+- वर्तमान lib/smartpds.js अभी getfpsKeyRegisterCardsList endpoint इस्तेमाल करता है,
+  क्योंकि इस project में इसी endpoint का payload (month, year, dist_code,
+  afso_code, fps_id) पहले से लागू है.
+- getdistKeyRegisterCards एक अलग endpoint है. उसका exact request payload और
+  response structure उपलब्ध नहीं है, इसलिए उसे अनुमान से replace नहीं किया गया.
+- SmartPDS session/CAPTCHA/Salt की अतिरिक्त जरूरत हो सकती है; Cookie मौजूद होना
+  अपने-आप API success की guarantee नहीं है.
