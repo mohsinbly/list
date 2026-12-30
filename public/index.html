@@ -1,14 +1,15 @@
 <!doctype html>
 <html lang="hi">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>UP NFSA Dashboard | India</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
 body{font-family:system-ui,-apple-system,"Noto Sans Devanagari",sans-serif;background:#f4f7fb}
 .panel{background:white;border:1px solid #e5eaf1;border-radius:16px;box-shadow:0 4px 18px #0f172a08}
-select,button{min-height:44px}
+select,input,button{min-height:44px}
 th{background:#f1f5f9;position:sticky;top:0}
 td,th{padding:10px 12px;border-bottom:1px solid #e8edf3;text-align:left;white-space:nowrap}
 </style>
@@ -16,13 +17,24 @@ td,th{padding:10px 12px;border-bottom:1px solid #e8edf3;text-align:left;white-sp
 <body class="text-slate-800">
 <header class="bg-slate-900 text-white">
  <div class="max-w-7xl mx-auto px-4 py-5 flex flex-wrap justify-between gap-3 items-center">
-  <div><div class="text-xl font-bold">UP NFSA Dashboard</div><div class="text-sm text-slate-300">उत्तर प्रदेश राशन कार्ड डेटा एक्सप्लोरर</div></div>
-  <div class="text-right text-sm"><div>📍 Uttar Pradesh, India</div><div id="clock" class="text-slate-300">IST · Asia/Kolkata</div></div>
+  <div>
+   <div class="text-xl font-bold">UP NFSA Dashboard</div>
+   <div class="text-sm text-slate-300">उत्तर प्रदेश राशन कार्ड डेटा एक्सप्लोरर + RC Unmask</div>
+  </div>
+  <div class="text-right text-sm">
+   <div>📍 Uttar Pradesh, India</div>
+   <div id="clock" class="text-slate-300">IST · Asia/Kolkata</div>
+  </div>
  </div>
 </header>
+
 <main class="max-w-7xl mx-auto p-4 space-y-4">
+
  <section class="panel p-4">
-  <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="font-semibold text-lg">डेटा चयन</h2><span class="text-xs text-slate-500">Source: nfsa.up.gov.in</span></div>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+   <h2 class="font-semibold text-lg">1. डेटा चयन (NFSA)</h2>
+   <span class="text-xs text-slate-500">Source: nfsa.up.gov.in</span>
+  </div>
   <div id="levels" class="grid md:grid-cols-3 gap-3 mt-3"></div>
   <div class="flex flex-wrap gap-2 mt-3">
    <button id="loadCards" class="bg-emerald-700 text-white rounded-lg px-5" disabled>PHH + AAY कार्ड लोड करें</button>
@@ -30,81 +42,366 @@ td,th{padding:10px 12px;border-bottom:1px solid #e8edf3;text-align:left;white-sp
    <button id="download" class="border border-emerald-700 text-emerald-800 rounded-lg px-5" disabled>कार्ड Excel</button>
   </div>
  </section>
+
+ <section class="panel p-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+   <h2 class="font-semibold text-lg">2. SmartPDS Key Register (Unmask)</h2>
+   <span class="text-xs text-slate-500">फुल RC मैचिंग</span>
+  </div>
+  <div class="grid md:grid-cols-5 gap-3 mt-3">
+   <label class="text-sm">FPS ID<input id="fpsId" class="mt-1 w-full border rounded-lg p-3" value="20201202"></label>
+   <label class="text-sm">Month<input id="month" class="mt-1 w-full border rounded-lg p-3" value="12"></label>
+   <label class="text-sm">Year<input id="year" class="mt-1 w-full border rounded-lg p-3" value="2026"></label>
+   <label class="text-sm">distCode<input id="distCode" class="mt-1 w-full border rounded-lg p-3" value="130"></label>
+   <label class="text-sm">afsoCode<input id="afsoCode" class="mt-1 w-full border rounded-lg p-3" value="964"></label>
+  </div>
+  <div class="flex flex-wrap gap-2 mt-3">
+   <button id="unmaskBtn" class="bg-indigo-700 text-white rounded-lg px-5" disabled>Unmask (फुल RC)</button>
+  </div>
+ </section>
+
  <section class="grid sm:grid-cols-3 gap-3">
   <div class="panel p-4"><div class="text-sm text-slate-500">दुकानें</div><div id="shopCount" class="text-2xl font-bold">—</div></div>
   <div class="panel p-4"><div class="text-sm text-slate-500">PHH कार्ड</div><div id="phhCount" class="text-2xl font-bold">—</div></div>
   <div class="panel p-4"><div class="text-sm text-slate-500">AAY कार्ड</div><div id="aayCount" class="text-2xl font-bold">—</div></div>
  </section>
+
  <div id="status" class="panel p-3 text-sm text-slate-600">जिले लोड हो रहे हैं…</div>
+
  <section class="panel overflow-hidden">
-  <div class="p-4 flex justify-between items-center gap-2"><h2 class="font-semibold">राशन कार्ड सूची</h2><span id="rowCount" class="text-xs text-slate-500"></span></div>
-  <div class="overflow-auto max-h-[65vh]"><table class="w-full text-sm"><thead><tr>
-   <th>क्र.</th><th>राशन कार्ड संख्या</th><th>मुखिया का नाम</th><th>पिता/पति</th><th>माता</th><th>यूनिट</th><th>जारी तिथि</th><th>प्रकार</th>
-  </tr></thead><tbody id="rows"><tr><td colspan="8" class="text-slate-500">अभी डेटा लोड नहीं हुआ।</td></tr></tbody></table></div>
+  <div class="p-4 flex justify-between items-center gap-2">
+   <h2 class="font-semibold">राशन कार्ड सूची</h2>
+   <span id="rowCount" class="text-xs text-slate-500"></span>
+  </div>
+  <div class="overflow-auto max-h-[65vh]">
+   <table class="w-full text-sm">
+    <thead>
+     <tr>
+      <th>क्र.</th>
+      <th>राशन कार्ड संख्या</th>
+      <th>फुल RC</th>
+      <th>मुखिया का नाम</th>
+      <th>पिता/पति</th>
+      <th>माता</th>
+      <th>यूनिट</th>
+      <th>जारी तिथि</th>
+      <th>प्रकार</th>
+      <th>स्थिति</th>
+     </tr>
+    </thead>
+    <tbody id="rows">
+     <tr><td colspan="10" class="text-slate-500">अभी डेटा लोड नहीं हुआ।</td></tr>
+    </tbody>
+   </table>
+  </div>
  </section>
- <footer class="text-xs text-slate-500 pb-4">समय क्षेत्र: India Standard Time (Asia/Kolkata). डेटा NFSA पोर्टल की उपलब्धता और उसके HTML पर निर्भर है।</footer>
+
+ <footer class="text-xs text-slate-500 pb-4">
+  समय क्षेत्र: India Standard Time (Asia/Kolkata). डेटा NFSA पोर्टल और SmartPDS Key Register की उपलब्धता पर निर्भर है।
+ </footer>
 </main>
+
 <script>
-const $=id=>document.getElementById(id);
-let shops=[],shop=null,phh=[],aay=[];
-function setStatus(msg,bad=false){$('status').textContent=msg;$('status').className='panel p-3 text-sm '+(bad?'text-red-700':'text-slate-600')}
-function clock(){ $('clock').textContent=new Intl.DateTimeFormat('hi-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'medium'}).format(new Date())+' · IST'; }
-clock();setInterval(clock,1000);
-async function api(path){
- const r=await fetch(path,{cache:'no-store'}); let j;
- try{j=await r.json()}catch(e){throw new Error('API ने JSON के बजाय invalid response दिया (HTTP '+r.status+').')}
- if(!r.ok||!j.ok)throw new Error((j.error||'API request असफल')+' · stage: '+(j.stage||'unknown')+' · HTTP '+r.status);
- return j;
+const $ = id => document.getElementById(id);
+
+let shops = [];
+let shop = null;
+let phh = [];
+let aay = [];
+
+function setStatus(msg, bad = false) {
+  $('status').textContent = msg;
+  $('status').className = 'panel p-3 text-sm ' + (bad ? 'text-red-700' : 'text-slate-600');
 }
-function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function resetCards(){phh=[];aay=[];$('rows').innerHTML='<tr><td colspan="8" class="text-slate-500">अभी डेटा लोड नहीं हुआ।</td></tr>';$('rowCount').textContent='';$('phhCount').textContent='—';$('aayCount').textContent='—';$('download').disabled=true;}
-function resetShop(){shop=null;$('loadCards').disabled=true;resetCards();}
-// Drop every dropdown after position n, so old choices never mix with new ones.
-function trim(n){while($('levels').children.length>n)$('levels').lastChild.remove();shops=[];$('shopCount').textContent='—';$('dlShops').disabled=true;resetShop();}
-function addLevel(title,items,label,onPick){
- const box=document.createElement('label');box.className='text-sm';box.textContent=title+' ('+items.length+')';
- const sel=document.createElement('select');sel.className='mt-1 w-full border rounded-lg p-3';
- sel.innerHTML='<option value="">चुनें</option>'+items.map((x,i)=>`<option value="${i}">${escapeHtml(label(x))}</option>`).join('');
- sel.onchange=()=>{trim([...$('levels').children].indexOf(box)+1);if(sel.value!=='')onPick(items[Number(sel.value)]);};
- box.appendChild(sel);$('levels').appendChild(box);
+
+function clock() {
+  $('clock').textContent =
+    new Intl.DateTimeFormat('hi-IN', {
+      timeZone: 'Asia/Kolkata',
+      dateStyle: 'medium',
+      timeStyle: 'medium'
+    }).format(new Date()) + ' · IST';
 }
-let seq=0;
-async function open(item){
- const mine=++seq;
- try{setStatus(item.name+' लोड हो रहा है…');
-  const d=await api('/api/list?page='+encodeURIComponent(item.page)+'&val='+encodeURIComponent(item.val));
-  if(mine!==seq)return;
-  if(d.kind==='shops'){shops=d.items;$('shopCount').textContent=d.count;$('dlShops').disabled=false;
-   addLevel('दुकान',shops,x=>x.shop_id?x.shop_name+'-'+x.shop_id:x.shop_name,x=>{shop=x;$('loadCards').disabled=false;});}
-  else addLevel(d.items.some(x=>x.area)?'नगर निकाय / ब्लॉक':'ग्राम पंचायत / अगला स्तर',d.items,x=>x.area?x.area+': '+x.name:x.name,open);
-  setStatus(d.count+' विकल्प मिले।');
- }catch(e){if(mine===seq)setStatus(e.message,true)}
+clock();
+setInterval(clock, 1000);
+
+async function api(path) {
+  const r = await fetch(path, { cache: 'no-store' });
+  let j;
+  try {
+    j = await r.json();
+  } catch (e) {
+    throw new Error('API ने JSON के बजाय invalid response दिया (HTTP ' + r.status + ').');
+  }
+  if (!r.ok || !j.ok) {
+    throw new Error(
+      (j.error || 'API request असफल') +
+      ' · stage: ' + (j.stage || 'unknown') +
+      ' · HTTP ' + r.status
+    );
+  }
+  return j;
 }
-(async()=>{try{const r=await fetch('/districts.json');if(!r.ok)throw Error('HTTP '+r.status);const list=await r.json();
- addLevel('जिला',list,x=>x.name,open);
- const sel=$('levels').querySelector('select');sel.value=String(list.findIndex(x=>x.name==='Agra'));sel.onchange();
-}catch(e){setStatus('जिलों की सूची लोड नहीं हुई: '+e.message,true)}})();
-$('loadCards').onclick=async()=>{
- const s=shop;if(!s)return;
- try{setStatus('कार्ड लोड हो रहे हैं…');$('loadCards').disabled=true;resetCards();
-  const get=(v,t)=>v?api('/api/cards?val='+encodeURIComponent(v)+'&type='+t).then(x=>x.cards):Promise.resolve([]);
-  const [p,a]=await Promise.all([get(s.phh_val,'PHH'),get(s.aay_val,'AAY')]);
-  if(s!==shop)return;
-  phh=p;aay=a;render();$('download').disabled=false;$('phhCount').textContent=p.length;$('aayCount').textContent=a.length;setStatus('कुल '+(p.length+a.length)+' कार्ड।');
- }catch(e){setStatus(e.message,true)}finally{$('loadCards').disabled=!shop}
+
+function escapeHtml(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[c]));
+}
+
+function resetCards() {
+  phh = [];
+  aay = [];
+  $('rows').innerHTML =
+    '<tr><td colspan="10" class="text-slate-500">अभी डेटा लोड नहीं हुआ।</td></tr>';
+  $('rowCount').textContent = '';
+  $('phhCount').textContent = '—';
+  $('aayCount').textContent = '—';
+  $('download').disabled = true;
+  $('unmaskBtn').disabled = true;
+}
+
+function resetShop() {
+  shop = null;
+  $('loadCards').disabled = true;
+  $('unmaskBtn').disabled = true;
+  resetCards();
+}
+
+function trim(n) {
+  while ($('levels').children.length > n) {
+    $('levels').lastChild.remove();
+  }
+  shops = [];
+  $('shopCount').textContent = '—';
+  $('dlShops').disabled = true;
+  resetShop();
+}
+
+function addLevel(title, items, label, onPick) {
+  const box = document.createElement('label');
+  box.className = 'text-sm';
+  box.textContent = title + ' (' + items.length + ')';
+
+  const sel = document.createElement('select');
+  sel.className = 'mt-1 w-full border rounded-lg p-3';
+  sel.innerHTML =
+    '<option value="">चुनें</option>' +
+    items.map((x, i) =>
+      `<option value="${i}">${escapeHtml(label(x))}</option>`
+    ).join('');
+
+  sel.onchange = () => {
+    const idx = [...$('levels').children].indexOf(box) + 1;
+    trim(idx);
+    if (sel.value !== '') onPick(items[Number(sel.value)]);
+  };
+
+  box.appendChild(sel);
+  $('levels').appendChild(box);
+}
+
+let seq = 0;
+
+async function open(item) {
+  const mine = ++seq;
+  try {
+    setStatus(item.name + ' लोड हो रहा है…');
+    const d = await api(
+      '/api/list?page=' + encodeURIComponent(item.page) +
+      '&val=' + encodeURIComponent(item.val)
+    );
+    if (mine !== seq) return;
+
+    if (d.kind === 'shops') {
+      shops = d.items;
+      $('shopCount').textContent = d.count;
+      $('dlShops').disabled = false;
+
+      addLevel(
+        'दुकान',
+        shops,
+        x => (x.shop_id ? x.shop_name + '-' + x.shop_id : x.shop_name),
+        x => {
+          shop = x;
+          $('loadCards').disabled = false;
+          $('unmaskBtn').disabled = false;
+        }
+      );
+    } else {
+      addLevel(
+        d.items.some(x => x.area) ? 'नगर निकाय / ब्लॉक' : 'ग्राम पंचायत / अगला स्तर',
+        d.items,
+        x => (x.area ? x.area + ': ' + x.name : x.name),
+        open
+      );
+    }
+    setStatus(d.count + ' विकल्प मिले।');
+  } catch (e) {
+    if (mine === seq) setStatus(e.message, true);
+  }
+}
+
+(async () => {
+  try {
+    const r = await fetch('/districts.json');
+    if (!r.ok) throw Error('HTTP ' + r.status);
+    const list = await r.json();
+    addLevel('जिला', list, x => x.name, open);
+    const sel = $('levels').querySelector('select');
+    sel.value = String(list.findIndex(x => x.name === 'Agra'));
+    sel.onchange();
+  } catch (e) {
+    setStatus('जिलों की सूची लोड नहीं हुई: ' + e.message, true);
+  }
+})();
+
+$('loadCards').onclick = async () => {
+  const s = shop;
+  if (!s) return;
+
+  try {
+    setStatus('कार्ड लोड हो रहे हैं…');
+    $('loadCards').disabled = true;
+    resetCards();
+
+    const get = (v, t) =>
+      v
+        ? api('/api/cards?val=' + encodeURIComponent(v) + '&type=' + t).then(x => x.cards)
+        : Promise.resolve([]);
+
+    const [p, a] = await Promise.all([
+      get(s.phh_val, 'PHH'),
+      get(s.aay_val, 'AAY')
+    ]);
+
+    if (s !== shop) return;
+
+    phh = p.map(x => ({ ...x, full_rc: '', matched: false, ambiguous: false }));
+    aay = a.map(x => ({ ...x, full_rc: '', matched: false, ambiguous: false }));
+
+    render();
+    $('download').disabled = !(phh.length || aay.length);
+    $('phhCount').textContent = phh.length;
+    $('aayCount').textContent = aay.length;
+    setStatus('कुल ' + (phh.length + aay.length) + ' कार्ड लोड हुए।');
+  } catch (e) {
+    setStatus(e.message, true);
+  } finally {
+    $('loadCards').disabled = !shop;
+  }
 };
-$('dlShops').onclick=()=>{
- const wb=XLSX.utils.book_new();
- XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['कोड','दुकान','दुकान ID','PHH','AAY'],...shops.map(x=>[x.shop_code,x.shop_name,x.shop_id,x.phh_count,x.aay_count])]),'Shops');
- XLSX.writeFile(wb,'UP_NFSA_Shops.xlsx');
+
+$('unmaskBtn').onclick = async () => {
+  const s = shop;
+  if (!s || (!s.phh_val && !s.aay_val)) return;
+
+  try {
+    setStatus('Unmask (Key Register मैचिंग) चल रहा है…');
+    $('unmaskBtn').disabled = true;
+
+    const q = new URLSearchParams({
+      phh_val: s.phh_val || '',
+      aay_val: s.aay_val || '',
+      fpsId: $('fpsId').value.trim(),
+      month: $('month').value.trim(),
+      year: $('year').value.trim(),
+      distCode: $('distCode').value.trim(),
+      afsoCode: $('afsoCode').value.trim()
+    });
+
+    const d = await api('/api/unmask?' + q.toString());
+    const all = d.results || [];
+
+    phh = all.filter(r => r.card_type === 'PHH');
+    aay = all.filter(r => r.card_type === 'AAY');
+
+    render();
+    $('phhCount').textContent = phh.length;
+    $('aayCount').textContent = aay.length;
+    $('download').disabled = !(phh.length || aay.length);
+    setStatus(
+      `Unmask पूरा — कुल ${d.summary.total} · मैच ${d.summary.matched} · अस्पष्ट ${d.summary.ambiguous} · बिना मैच ${d.summary.unmatched}`
+    );
+  } catch (e) {
+    setStatus(e.message, true);
+  } finally {
+    $('unmaskBtn').disabled = !shop;
+  }
 };
-function render(){const all=[...phh,...aay];$('rowCount').textContent='कुल '+all.length+' रिकॉर्ड';$('rows').innerHTML=all.length?all.map(c=>`<tr><td>${escapeHtml(c.cr)}</td><td class="font-mono">${escapeHtml(c.ration_card_no)}</td><td>${escapeHtml(c.head_name)}</td><td>${escapeHtml(c.father_husband)}</td><td>${escapeHtml(c.mother_name)}</td><td>${escapeHtml(c.units)}</td><td>${escapeHtml(c.issue_date)}</td><td><span class="px-2 py-1 rounded ${c.card_type==='AAY'?'bg-amber-100 text-amber-800':'bg-blue-100 text-blue-800'}">${c.card_type}</span></td></tr>`).join(''):'<tr><td colspan="8">कोई रिकॉर्ड नहीं मिला।</td></tr>';}
-$('download').onclick=()=>{
- const wb=XLSX.utils.book_new();
- const cols=['cr','ration_card_no','head_name','father_husband','mother_name','units','issue_date','card_type'];
- function sheet(data){const rows=[['क्र.','राशन कार्ड संख्या','मुखिया का नाम','पिता/पति','माता','यूनिट','जारी तिथि','Card type'],...data.map(c=>cols.map(k=>String(c[k]??'')))];return XLSX.utils.aoa_to_sheet(rows);}
- XLSX.utils.book_append_sheet(wb,sheet(phh),'PHH');XLSX.utils.book_append_sheet(wb,sheet(aay),'AAY');
- XLSX.writeFile(wb,'UP_NFSA_Cards_India.xlsx');
+
+$('dlShops').onclick = () => {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.aoa_to_sheet([
+      ['कोड', 'दुकान', 'दुकान ID', 'PHH', 'AAY'],
+      ...shops.map(x => [x.shop_code, x.shop_name, x.shop_id, x.phh_count, x.aay_count])
+    ]),
+    'Shops'
+  );
+  XLSX.writeFile(wb, 'UP_NFSA_Shops.xlsx');
+};
+
+function render() {
+  const all = [...phh, ...aay];
+  $('rowCount').textContent = 'कुल ' + all.length + ' रिकॉर्ड';
+  $('rows').innerHTML = all.length
+    ? all.map(c => `<tr>
+        <td>${escapeHtml(c.cr)}</td>
+        <td class="font-mono">${escapeHtml(c.ration_card_no)}</td>
+        <td class="font-mono">${escapeHtml(c.full_rc || '—')}</td>
+        <td>${escapeHtml(c.head_name)}</td>
+        <td>${escapeHtml(c.father_husband)}</td>
+        <td>${escapeHtml(c.mother_name)}</td>
+        <td>${escapeHtml(c.units)}</td>
+        <td>${escapeHtml(c.issue_date)}</td>
+        <td><span class="px-2 py-1 rounded ${
+          c.card_type === 'AAY'
+            ? 'bg-amber-100 text-amber-800'
+            : 'bg-blue-100 text-blue-800'
+        }">${escapeHtml(c.card_type)}</span></td>
+        <td>${
+          c.matched
+            ? '<span class="px-2 py-1 rounded bg-emerald-100 text-emerald-800">मैच</span>'
+            : c.ambiguous
+              ? '<span class="px-2 py-1 rounded bg-amber-100 text-amber-800">अस्पष्ट</span>'
+              : '<span class="px-2 py-1 rounded bg-rose-100 text-rose-800">बिना मैच</span>'
+        }</td>
+      </tr>`).join('')
+    : '<tr><td colspan="10">कोई रिकॉर्ड नहीं मिला।</td></tr>';
+}
+
+$('download').onclick = () => {
+  const wb = XLSX.utils.book_new();
+
+  function sheet(data) {
+    const rows = [
+      ['क्र.', 'मास्क्ड RC', 'फुल RC', 'मुखिया', 'पिता/पति', 'माता', 'यूनिट', 'जारी तिथि', 'प्रकार', 'स्थिति'],
+      ...data.map(c => [
+        c.cr,
+        c.ration_card_no,
+        c.full_rc || '',
+        c.head_name,
+        c.father_husband,
+        c.mother_name,
+        c.units,
+        c.issue_date,
+        c.card_type,
+        c.matched ? 'matched' : c.ambiguous ? 'ambiguous' : 'unmatched'
+      ])
+    ];
+    return XLSX.utils.aoa_to_sheet(rows);
+  }
+
+  XLSX.utils.book_append_sheet(wb, sheet(phh), 'PHH');
+  XLSX.utils.book_append_sheet(wb, sheet(aay), 'AAY');
+  XLSX.writeFile(wb, 'UP_NFSA_Unmasked.xlsx');
 };
 </script>
-</body></html>
+</body>
+</html>
