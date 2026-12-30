@@ -1,152 +1,129 @@
 <!doctype html>
 <html lang="hi">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>NFSA RC Unmasker</title>
-  <style>
-    body { font-family: system-ui, 'Noto Sans Devanagari', Arial, sans-serif; background: #f3f6fa; color: #172334; margin: 0; padding: 24px; }
-    .wrap { max-width: 1180px; margin: 0 auto; }
-    h1 { margin: 0 0 6px; }
-    .muted { color: #66778a; font-size: 13px; }
-    .panel { background: #fff; border: 1px solid #e2e9f0; border-radius: 14px; padding: 18px; margin-top: 16px; }
-    .grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; align-items: end; }
-    label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; color: #34465a; }
-    input, select { font: inherit; padding: 9px; border: 1px solid #d7e0e9; border-radius: 8px; }
-    button { font: inherit; font-weight: 700; padding: 10px 16px; border: 0; border-radius: 8px; background: #1769a6; color: #fff; cursor: pointer; }
-    button:disabled { opacity: .55; cursor: wait; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 13px; }
-    th, td { border-bottom: 1px solid #edf1f5; padding: 9px 10px; text-align: left; }
-    th { background: #f5f8fb; color: #4b5d70; font-size: 11px; }
-    .tag { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; }
-    .tag.ok { background: #ecfdf5; color: #065f46; }
-    .tag.amb { background: #fefce8; color: #92400e; }
-    .tag.no { background: #fff1f2; color: #9f1239; }
-    .err { background: #fff1f2; border: 1px solid #fecdd3; color: #9f1239; padding: 10px 12px; border-radius: 8px; margin-top: 12px; }
-    .mono { font-family: ui-monospace, Menlo, monospace; }
-    @media (max-width: 800px) { .grid { grid-template-columns: 1fr 1fr; } }
-  </style>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NFSA RC Unmasker</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+body{font-family:system-ui,-apple-system,"Noto Sans Devanagari",sans-serif;background:#f4f7fb}
+.panel{background:white;border:1px solid #e5eaf1;border-radius:16px;box-shadow:0 4px 18px #0f172a08}
+select,input,button{min-height:44px}
+th{background:#f1f5f9;position:sticky;top:0}
+td,th{padding:10px 12px;border-bottom:1px solid #e8edf3;text-align:left;white-space:nowrap}
+</style>
 </head>
-<body>
-<div class="wrap">
-  <h1>NFSA RC Unmasker</h1>
-  <p class="muted">NFSA मास्क्ड सूची और SmartPDS Key Register को मिलाकर फुल RC नंबर निकालें।</p>
+<body class="text-slate-800">
+<header class="bg-slate-900 text-white">
+ <div class="max-w-7xl mx-auto px-4 py-5 flex flex-wrap justify-between gap-3 items-center">
+  <div><div class="text-xl font-bold">NFSA RC Unmasker</div><div class="text-sm text-slate-300">मास्क्ड RC → फुल RC (SmartPDS Key Register से मैच)</div></div>
+  <div class="text-right text-sm"><div>📍 Uttar Pradesh</div><div id="clock" class="text-slate-300">IST</div></div>
+ </div>
+</header>
+<main class="max-w-7xl mx-auto p-4 space-y-4">
 
-  <div class="panel">
-    <h3>1. SmartPDS Key Register</h3>
-    <div class="grid">
-      <label>FPS ID<input id="fpsId" value="20201202"></label>
-      <label>Month<input id="month" value="12"></label>
-      <label>Year<input id="year" value="2026"></label>
-      <label>distCode<input id="distCode" value="130"></label>
-      <label>afsoCode<input id="afsoCode" value="964"></label>
-    </div>
-  </div>
+<section class="panel p-4">
+ <h2 class="font-semibold text-lg">1. NFSA चयन</h2>
+ <div class="grid md:grid-cols-3 gap-3 mt-3">
+  <label class="text-sm">जिला val<input id="districtVal" class="mt-1 w-full border rounded-lg p-3" value="MSMxNDY="></label>
+  <label class="text-sm">टाउन<select id="town" class="mt-1 w-full border rounded-lg p-3"><option value="">पहले जिला लोड करें</option></select></label>
+  <label class="text-sm">दुकान<select id="shop" class="mt-1 w-full border rounded-lg p-3" disabled><option value="">पहले टाउन चुनें</option></select></label>
+ </div>
+ <div class="flex flex-wrap gap-2 mt-3">
+  <button id="loadTowns" class="bg-blue-700 hover:bg-blue-800 text-white rounded-lg px-5">टाउन लोड करें</button>
+  <button id="loadShops" class="bg-slate-800 hover:bg-slate-900 text-white rounded-lg px-5" disabled>दुकानें लोड करें</button>
+ </div>
+</section>
 
-  <div class="panel">
-    <h3>2. NFSA सदस्य सूची (val)</h3>
-    <div class="grid">
-      <label>NFSA distCode<input id="nfsaDist" value="146"></label>
-      <label>NFSA fpsCode<input id="nfsaFps" value="U0914600767800806"></label>
-      <label>NFSA blockCode<input id="nfsaBlock" value="100100300102"></label>
-      <label>category
-        <select id="nfsaCategory">
-          <option value="BPL">BPL</option>
-          <option value="AAY">AAY</option>
-          <option value="PHH">PHH</option>
-        </select>
-      </label>
-      <label>rcNo<input id="nfsaRcNo" value="0914600767800806"></label>
-    </div>
-    <div class="row">
-      <button id="btn">Generate Unmasked List</button>
-    </div>
-    <div id="msg"></div>
-  </div>
+<section class="panel p-4">
+ <h2 class="font-semibold text-lg">2. SmartPDS Key Register</h2>
+ <div class="grid md:grid-cols-5 gap-3 mt-3">
+  <label class="text-sm">FPS ID<input id="fpsId" class="mt-1 w-full border rounded-lg p-3" value="20201202"></label>
+  <label class="text-sm">Month<input id="month" class="mt-1 w-full border rounded-lg p-3" value="12"></label>
+  <label class="text-sm">Year<input id="year" class="mt-1 w-full border rounded-lg p-3" value="2026"></label>
+  <label class="text-sm">distCode<input id="distCode" class="mt-1 w-full border rounded-lg p-3" value="130"></label>
+  <label class="text-sm">afsoCode<input id="afsoCode" class="mt-1 w-full border rounded-lg p-3" value="964"></label>
+ </div>
+ <div class="flex flex-wrap gap-2 mt-3">
+  <button id="unmaskBtn" class="bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg px-5" disabled>Unmask (फुल RC निकालें)</button>
+  <button id="download" class="border border-emerald-700 text-emerald-800 rounded-lg px-5" disabled>Excel डाउनलोड</button>
+ </div>
+</section>
 
-  <div class="panel" id="resultPanel" hidden>
-    <div id="summary" class="muted"></div>
-    <div class="row">
-      <button id="csvBtn">CSV डाउनलोड</button>
-    </div>
-    <table>
-      <thead>
-        <tr>
-          <th>क्र.</th><th>डिजिटाइज्ड RC</th><th>फुल RC</th><th>धारक</th><th>पिता/पति</th><th>माता</th><th>यूनिट</th><th>तिथि</th><th>योजना</th><th>स्थिति</th>
-        </tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
-  </div>
-</div>
+<div id="status" class="panel p-3 text-sm text-slate-600">जिला val डालकर “टाउन लोड करें” दबाएँ।</div>
+
+<section class="panel overflow-hidden">
+ <div class="p-4 flex justify-between items-center gap-2"><h2 class="font-semibold">परिणाम</h2><span id="rowCount" class="text-xs text-slate-500"></span></div>
+ <div class="overflow-auto max-h-[65vh]"><table class="w-full text-sm"><thead><tr>
+  <th>क्र.</th><th>मास्क्ड RC</th><th>फुल RC</th><th>मुखिया</th><th>पिता/पति</th><th>माता</th><th>यूनिट</th><th>जारी तिथि</th><th>प्रकार</th><th>स्थिति</th>
+ </tr></thead><tbody id="rows"><tr><td colspan="10" class="text-slate-500">अभी डेटा लोड नहीं हुआ।</td></tr></tbody></table></div>
+</section>
+</main>
 
 <script>
-const $ = s => document.querySelector(s);
-let lastResults = [];
-
-$('#btn').addEventListener('click', async () => {
-  const body = {
-    fpsId: $('#fpsId').value.trim(),
-    month: $('#month').value.trim(),
-    year: $('#year').value.trim(),
-    distCode: $('#distCode').value.trim(),
-    afsoCode: $('#afsoCode').value.trim(),
-    nfsaParams: {
-      distCode: $('#nfsaDist').value.trim(),
-      fpsCode: $('#nfsaFps').value.trim(),
-      blockCode: $('#nfsaBlock').value.trim(),
-      category: $('#nfsaCategory').value,
-      rcNo: $('#nfsaRcNo').value.trim()
-    }
-  };
-  const btn = $('#btn'); btn.disabled = true; btn.textContent = 'लोड हो रहा है…';
-  $('#msg').innerHTML = ''; $('#resultPanel').hidden = true;
-  try {
-    const r = await fetch('/api/match', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    const d = await r.json();
-    if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
-    lastResults = d.results || [];
-    $('#summary').textContent = `कुल ${d.summary.total} · मैच ${d.summary.matched} · अस्पष्ट ${d.summary.ambiguous} · बिना मैच ${d.summary.unmatched}`;
-    $('#rows').innerHTML = lastResults.map((r, i) => `
-      <tr>
-        <td>${i + 1}</td>
-        <td class="mono">${esc(r.maskedRc)}</td>
-        <td class="mono">${esc(r.fullRc || '—')}</td>
-        <td>${esc(r.name)}</td>
-        <td>${esc(r.fatherHusband)}</td>
-        <td>${esc(r.mother)}</td>
-        <td>${esc(r.units)}</td>
-        <td>${esc(r.issueDate)}</td>
-        <td>${esc(r.scheme || '')}</td>
-        <td>${r.matched ? '<span class="tag ok">मैच</span>' : r.ambiguous ? '<span class="tag amb">अस्पष्ट</span>' : '<span class="tag no">बिना मैच</span>'}</td>
-      </tr>
-    `).join('');
-    $('#resultPanel').hidden = false;
-  } catch (e) {
-    $('#msg').innerHTML = `<div class="err">${esc(e.message)}</div>`;
-  } finally {
-    btn.disabled = false; btn.textContent = 'Generate Unmasked List';
-  }
-});
-
-$('#csvBtn').addEventListener('click', () => {
-  const rows = [['क्र.','डिजिटाइज्ड RC','फुल RC','धारक','पिता/पति','माता','यूनिट','तिथि','योजना','स्थिति']];
-  lastResults.forEach((r, i) => rows.push([i+1, r.maskedRc, r.fullRc, r.name, r.fatherHusband, r.mother, r.units, r.issueDate, r.scheme, r.matched ? 'matched' : r.ambiguous ? 'ambiguous' : 'unmatched']));
-  const csv = rows.map(a => a.map(c => '"' + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\r\n');
-  const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
-  const u = URL.createObjectURL(blob); const a = document.createElement('a');
-  a.href = u; a.download = 'nfsa_unmasked.csv'; a.click();
-  setTimeout(() => URL.revokeObjectURL(u), 2000);
-});
-
-function esc(v) {
-  return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+let towns=[],shops=[],results=[];
+function setStatus(msg,bad=false){$('status').textContent=msg;$('status').className='panel p-3 text-sm '+(bad?'text-red-700':'text-slate-600')}
+function clock(){$('clock').textContent=new Intl.DateTimeFormat('hi-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'medium'}).format(new Date())+' · IST'}
+clock();setInterval(clock,1000);
+async function api(path){
+ const r=await fetch(path,{cache:'no-store'});let j;
+ try{j=await r.json()}catch(e){throw new Error('API ने JSON के बजाय invalid response दिया (HTTP '+r.status+').')}
+ if(!r.ok||!j.ok)throw new Error((j.error||'API request असफल')+' · stage: '+(j.stage||'unknown')+' · HTTP '+r.status);
+ return j;
 }
-</script>
-</body>
-</html>
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function fillSelect(el,items,label){el.innerHTML='<option value="">चुनें</option>'+items.map((x,i)=>`<option value="${i}">${esc(x[label]||'')}</option>`).join('');}
+
+$('loadTowns').onclick=async()=>{
+ try{setStatus('टाउन लोड हो रहे हैं…');$('loadTowns').disabled=true;
+  const val=$('districtVal').value.trim();if(!val)throw Error('District val भरें।');
+  const d=await api('/api/towns?val='+encodeURIComponent(val));towns=d.towns;
+  fillSelect($('town'),towns,'name');$('loadShops').disabled=false;
+  resetShops();setStatus(d.count+' टाउन मिले।');
+ }catch(e){setStatus(e.message,true)}finally{$('loadTowns').disabled=false}
+};
+$('loadShops').onclick=async()=>{
+ try{const i=$('town').value;if(i==='')throw Error('पहले टाउन चुनें।');
+  setStatus('दुकानें लोड हो रही हैं…');$('loadShops').disabled=true;
+  const d=await api('/api/shops?val='+encodeURIComponent(towns[Number(i)].val));shops=d.shops;
+  fillSelect($('shop'),shops,'shop_name');$('shop').disabled=false;$('unmaskBtn').disabled=false;
+  resetResults();setStatus(d.count+' दुकानें मिलीं।');
+ }catch(e){setStatus(e.message,true)}finally{$('loadShops').disabled=false}
+};
+$('town').onchange=()=>{resetShops()};
+$('shop').onchange=()=>{resetResults()};
+function resetShops(){shops=[];$('shop').innerHTML='<option value="">पहले दुकानें लोड करें</option>';$('shop').disabled=true;$('unmaskBtn').disabled=true;resetResults();}
+function resetResults(){results=[];$('rows').innerHTML='<tr><td colspan="10" class="text-slate-500">अभी डेटा लोड नहीं हुआ।</td></tr>';$('rowCount').textContent='';$('download').disabled=true;}
+
+$('unmaskBtn').onclick=async()=>{
+ try{const i=$('shop').value;if(i==='')throw Error('पहले दुकान चुनें।');
+  const s=shops[Number(i)];if(!s.phh_val&&!s.aay_val)throw Error('इस दुकान के PHH/AAY लिंक नहीं मिले।');
+  const q=new URLSearchParams({
+   phh_val:s.phh_val||'',aay_val:s.aay_val||'',
+   fpsId:$('fpsId').value.trim(),month:$('month').value.trim(),year:$('year').value.trim(),
+   distCode:$('distCode').value.trim(),afsoCode:$('afsoCode').value.trim()
+  });
+  setStatus('मैचिंग चल रही है…');$('unmaskBtn').disabled=true;
+  const d=await api('/api/unmask?'+q.toString());
+  results=d.results||[];
+  $('rowCount').textContent=`कुल ${d.summary.total} · मैच ${d.summary.matched} · अस्पष्ट ${d.summary.ambiguous} · बिना मैच ${d.summary.unmatched}`;
+  $('rows').innerHTML=results.length?results.map(r=>`<tr>
+   <td>${esc(r.cr)}</td>
+   <td class="font-mono">${esc(r.masked_rc)}</td>
+   <td class="font-mono">${esc(r.full_rc||'—')}</td>
+   <td>${esc(r.head_name)}</td><td>${esc(r.father_husband)}</td><td>${esc(r.mother_name)}</td>
+   <td>${esc(r.units)}</td><td>${esc(r.issue_date)}</td><td>${esc(r.card_type)}</td>
+   <td>${r.matched?'<span class="px-2 py-1 rounded bg-emerald-100 text-emerald-800">मैच</span>':r.ambiguous?'<span class="px-2 py-1 rounded bg-amber-100 text-amber-800">अस्पष्ट</span>':'<span class="px-2 py-1 rounded bg-rose-100 text-rose-800">बिना मैच</span>'}</td>
+  </tr>`).join(''):'<tr><td colspan="10">कोई रिकॉर्ड नहीं मिला।</td></tr>';
+  $('download').disabled=!results.length;
+  setStatus('मैचिंग पूरी हुई।');
+ }catch(e){setStatus(e.message,true)}finally{$('unmaskBtn').disabled=false}
+};
+
+$('download').onclick=()=>{
+ const wb=XLSX.utils.book_new();
+ const rows=[['क्र.','मास्क्ड RC','फुल RC','मुखिया','पिता/पति','माता','यूनिट','जारी तिथि','प्रकार','स्थिति']];
+ results.forEach(r=>rows.push([r.cr,r.masked_rc,r.full_rc,r.head_name,r.father_husband,r.mother_name,r.units,r.issue_date,r.card_type,r.matched?'matched':r.ambiguous?'ambiguous':'unmatched']));
+ const ws=XLSX.utils.aoa_to_sheet(rows);
+ XLSX.utils.book_append_sheet(wb,ws,'Un
