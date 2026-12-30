@@ -1,9 +1,1 @@
-__pycache__/
-*.pyc
-*.pyo
-.env
-.venv/
-venv/
-.vercel
-node_modules/
-.DS_Store
+
