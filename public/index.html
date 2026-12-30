@@ -229,6 +229,7 @@ async function open(item) {
         x => {
           shop = x;
           $('loadCards').disabled = false;
+          // सिर्फ तब enable करें जब phh_val या aay_val मौजूद हो
           $('unmaskBtn').disabled = !(x.phh_val || x.aay_val);
         }
       );
