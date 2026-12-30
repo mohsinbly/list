@@ -126,4 +126,9 @@ $('download').onclick=()=>{
  const rows=[['क्र.','मास्क्ड RC','फुल RC','मुखिया','पिता/पति','माता','यूनिट','जारी तिथि','प्रकार','स्थिति']];
  results.forEach(r=>rows.push([r.cr,r.masked_rc,r.full_rc,r.head_name,r.father_husband,r.mother_name,r.units,r.issue_date,r.card_type,r.matched?'matched':r.ambiguous?'ambiguous':'unmatched']));
  const ws=XLSX.utils.aoa_to_sheet(rows);
- XLSX.utils.book_append_sheet(wb,ws,'Un
+ XLSX.utils.book_append_sheet(wb,ws,'Unmasked');
+ XLSX.writeFile(wb,'NFSA_Unmasked_'+Date.now()+'.xlsx');
+};
+</script>
+</body>
+</html>
