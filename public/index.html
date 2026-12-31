@@ -383,7 +383,7 @@ $('download').onclick = () => {
 
   function sheet(data) {
     const rows = [
-      ['क्र.', 'मास्क्ड RC', 'फुल RC', 'मुखिया', 'पिता/पति', 'माता', 'यूनिट', 'जारी तिथि', 'प्रकार', 'स्थिति'],
+      ['क्र.', 'मास्क्ड RC', 'फुल RC', 'मुखिया', 'पिता/पति', 'माता', 'यूनिट', 'जारी तिथि', 'प्रकार', 'स्थिति', 'मैच विधि', 'नाम स्कोर', 'उम्मीदवार (debug)'],
       ...data.map(c => [
         c.cr,
         c.masked_rc ?? c.ration_card_no ?? '',
@@ -394,7 +394,10 @@ $('download').onclick = () => {
         c.units,
         c.issue_date,
         c.card_type,
-        c.matched ? 'matched' : c.ambiguous ? 'ambiguous' : 'unmatched'
+        c.matched ? 'matched' : c.ambiguous ? 'ambiguous' : 'unmatched',
+        c.match_via || '',
+        c.name_score ?? '',
+        c.candidates_debug || ''
       ])
     ];
     return XLSX.utils.aoa_to_sheet(rows);

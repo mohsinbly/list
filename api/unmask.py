@@ -36,7 +36,7 @@ class handler(BaseHTTPRequestHandler):
                 cards.extend(parse_cards(html, "AAY"))
 
             kr = fetch_key_register(fps_id, month, year, dist_code, afso_code)
-            results = match_cards(cards, kr["records"])
+            results = match_cards(cards, kr["records"], month, year)
 
             matched = sum(1 for r in results if r["matched"])
             ambiguous = sum(1 for r in results if r["ambiguous"] and not r["matched"])

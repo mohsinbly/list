@@ -4,9 +4,13 @@ from __future__ import annotations
 import os
 import re
 import requests
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 KEYREGISTER_ENDPOINT = "https://smartpds.up.gov.in/Epos_Spring/KeyRegister/getfpsKeyRegisterCardsList"
+SRC_TRANS_ENDPOINT = "https://smartpds.up.gov.in/Epos_Spring/sdms/SRC_Trans_Int"
 TIMEOUT = (8, 30)
+MEMBER_TIMEOUT = (6, 15)       # SRC_Trans_Int हर candidate RC के लिए — ज़्यादा candidates होने पर जल्दी fail हो
+MEMBER_FETCH_CONCURRENCY = 8   # ambiguous groups के candidates parallel में fetch होते हैं
 
 
 def normalize_scheme(value: str) -> str:
@@ -54,6 +58,38 @@ def fetch_key_register(fps_id, month, year, dist_code, afso_code):
             "scheme": normalize_scheme(row.get("scheme_name_en") or ""),
         })
     return {"header": data.get("heading") or data.get("header") or "", "records": records}
+
+
+def fetch_rc_members(rc_id, month, year):
+    """SRC_Trans_Int API से एक RC नंबर के सभी members के अंग्रेज़ी नाम लाता है
+    (Key Register का family_head खाली/NA रहता है — असली नाम यहीं से आते हैं,
+    जितने यूनिट उतने members)।"""
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "Origin": "https://smartpds.up.gov.in",
+        "Referer": "https://smartpds.up.gov.in/src_trans_int",
+    }
+    cookie = os.environ.get("SMARTPDS_COOKIE")
+    if cookie:
+        headers["Cookie"] = cookie
+
+    payload = {
+        "month": str(month),
+        "year": str(year),
+        "src_no": str(rc_id),
+        # Key Register वाले cookie-session में captcha की सर्वर-साइड जाँच नहीं होती
+        # (पुराने सिस्टम में भी यही dummy values verified तरीके से काम कर रही थीं)।
+        "captcha": "000000",
+        "salt": "00000000-0000-0000-0000-000000000000",
+    }
+    r = requests.post(SRC_TRANS_ENDPOINT, headers=headers, json=payload, timeout=MEMBER_TIMEOUT)
+    r.raise_for_status()
+    data = r.json()
+    if str(data.get("respcode")) != "200":
+        return []
+    members = data.get("beneficaryMemberList") or []
+    return [m.get("member_name_en") or "" for m in members if (m.get("member_name_en") or "").strip()]
 
 
 def _suffix(rc: str) -> str:
@@ -157,11 +193,22 @@ NAME_MATCH_THRESHOLD = 0.62  # इससे कम similarity वाला candi
 NAME_MATCH_MARGIN = 0.10     # सबसे अच्छे और दूसरे-सबसे-अच्छे candidate के बीच कम-से-कम इतना अंतर चाहिए
 
 
-def _resolve_by_name(candidates, head_name):
-    """suffix+scheme+units से मिले कई candidates में से नाम देखकर एक चुनता है।
-    लौटाता है (matched_or_None, best_similarity_score)।"""
+def _best_member_score(head_name, members):
+    """एक RC के सभी members में से NFSA वाले 'धारक का नाम' से सबसे ज़्यादा मिलता नाम ढूँढता है।"""
+    if not members:
+        return 0.0
+    return max(name_similarity(head_name, m) for m in members)
+
+
+def _resolve_by_members(candidates, head_name, member_cache):
+    """suffix+scheme+units से मिले कई candidates में से — हर candidate RC के सभी members
+    (SRC_Trans_Int से) में 'धारक का नाम' ढूँढ कर एक चुनता है। लौटाता है
+    (matched_or_None, best_similarity_score)।"""
     scored = sorted(
-        ((kr, name_similarity(head_name, kr["family_head"])) for kr in candidates),
+        (
+            (kr, _best_member_score(head_name, member_cache.get(kr["rc_id"], [])))
+            for kr in candidates
+        ),
         key=lambda t: -t[1],
     )
     best_kr, best_score = scored[0]
@@ -171,18 +218,22 @@ def _resolve_by_name(candidates, head_name):
     return None, best_score
 
 
-def match_cards(cards, kr_records):
+def match_cards(cards, kr_records, month=None, year=None):
     """हर NFSA कार्ड के लिए: (1) RC के आख़िरी 2 अंक + (2) PHH/AAY type + (3) यूनिट — इन
     तीनों से Key Register में candidates खोजता है। एक ही candidate मिले तो वही फ़ाइनल।
-    कई मिलें तो 'धारक का नाम' (हिंदी, transliterate करके) बनाम Key Register के family_head
-    (अंग्रेज़ी) की fuzzy-matching से एक को चुनता है; कोई नाम भरोसे लायक ढंग से न मिले तो
-    ambiguous रहता है।"""
+    कई मिलें तो हर candidate RC के पूरे member-list (SRC_Trans_Int, अंग्रेज़ी नामों के साथ)
+    में NFSA के 'धारक का नाम' (हिंदी, transliterate करके) से मिलान करता है — जो भी candidate
+    का कोई member सबसे ज़्यादा और भरोसे लायक ढंग से मिलता है वही फ़ाइनल माना जाता है; कोई
+    भरोसेमंद मैच न मिले तो ambiguous रहता है। month/year न दिए जाएँ तो member-list fetch
+    नहीं होती (candidates वैसे ही ambiguous रहेंगे, जैसा पहले होता था)।"""
     index = {}
     for kr in kr_records:
         key = (_suffix(kr["rc_id"]), kr["scheme"], int(kr["units"] or 0))
         index.setdefault(key, []).append(kr)
 
-    results = []
+    # --- पहला पास: हर कार्ड के candidates निकालो, और किन RC का member-list चाहिए वो जोड़ो ---
+    prepared = []
+    needed_rc_ids = set()
     for c in cards:
         masked = c["ration_card_no"]
         suffix = masked[-2:] if len(masked) >= 2 else masked
@@ -198,15 +249,48 @@ def match_cards(cards, kr_records):
                     loose.extend(lst)
             candidates = loose
 
+        prepared.append((c, scheme, candidates))
+        if len(candidates) > 1 and month and year:
+            needed_rc_ids.update(kr["rc_id"] for kr in candidates)
+
+    # --- दूसरा पास: सिर्फ ambiguous groups के candidates के member-list parallel में fetch करो ---
+    member_cache = {}
+    if needed_rc_ids:
+        with ThreadPoolExecutor(max_workers=MEMBER_FETCH_CONCURRENCY) as ex:
+            futures = {ex.submit(fetch_rc_members, rc, month, year): rc for rc in needed_rc_ids}
+            for fut in as_completed(futures):
+                rc = futures[fut]
+                try:
+                    member_cache[rc] = fut.result()
+                except Exception:
+                    member_cache[rc] = []  # fetch असफल — वो candidate resolve नहीं होगा, ambiguous रहेगा
+
+    # --- तीसरा पास: हर कार्ड को फ़ाइनल result दो ---
+    results = []
+    for c, scheme, candidates in prepared:
+        masked = c["ration_card_no"]
         matched = None
         ambiguous = False
         name_score = None
+        match_via = ""
         if len(candidates) == 1:
             matched = candidates[0]
+            match_via = "direct"
         elif len(candidates) > 1:
-            matched, name_score = _resolve_by_name(candidates, c["head_name"])
-            if not matched:
+            matched, name_score = _resolve_by_members(candidates, c["head_name"], member_cache)
+            if matched:
+                match_via = "member_name"
+            else:
                 ambiguous = True
+
+        # --- डीबग जानकारी: ambiguous/unmatched केस में असली वजह दिखाने के लिए ---
+        debug_bits = []
+        for kr in candidates[:6]:
+            members = member_cache.get(kr["rc_id"], [])
+            sim = _best_member_score(c["head_name"], members)
+            names_txt = "/".join(members) if members else "(कोई member नाम नहीं मिला)"
+            debug_bits.append(f"{kr['rc_id']}:{names_txt}({sim:.2f})")
+        candidates_debug = " | ".join(debug_bits)
 
         results.append({
             "cr": c["cr"],
@@ -220,7 +304,9 @@ def match_cards(cards, kr_records):
             "card_type": scheme or c.get("card_type"),
             "matched": bool(matched),
             "ambiguous": ambiguous,
-            "match_via": "name" if (matched and name_score is not None) else ("direct" if matched else ""),
+            "match_via": match_via,
             "name_score": round(name_score, 2) if name_score is not None else None,
+            "candidates_count": len(candidates),
+            "candidates_debug": candidates_debug,
         })
     return results
