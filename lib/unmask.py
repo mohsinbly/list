@@ -190,32 +190,53 @@ def name_similarity(hindi_name: str, english_name: str) -> float:
 
 
 NAME_MATCH_THRESHOLD = 0.62  # इससे कम similarity वाला candidate नाम-मैच नहीं माना जाता
-NAME_MATCH_MARGIN = 0.10     # सबसे अच्छे और दूसरे-सबसे-अच्छे candidate के बीच कम-से-कम इतना अंतर चाहिए
+NAME_MATCH_MARGIN = 0.10     # बराबर strong-match-count होने पर कम-से-कम इतना composite अंतर चाहिए
+FIELD_STRONG_THRESHOLD = 0.60  # इससे ऊपर हो तो वो field candidate के किसी member में "मिल गया" माना जाता है
+FIELD_WEIGHTS = (0.5, 0.3, 0.2)  # धारक, पिता/पति, माता — धारक को सबसे ज़्यादा वज़न
 
 
-def _best_member_score(head_name, members):
-    """एक RC के सभी members में से NFSA वाले 'धारक का नाम' से सबसे ज़्यादा मिलता नाम ढूँढता है।"""
-    if not members:
+def _best_member_score(name, members):
+    """एक RC के सभी members में से किसी एक NFSA नाम से सबसे ज़्यादा मिलता member ढूँढता है।"""
+    if not members or not (name or "").strip():
         return 0.0
-    return max(name_similarity(head_name, m) for m in members)
+    return max(name_similarity(name, m) for m in members)
 
 
-def _resolve_by_members(candidates, head_name, member_cache):
-    """suffix+scheme+units से मिले कई candidates में से — हर candidate RC के सभी members
-    (SRC_Trans_Int से) में 'धारक का नाम' ढूँढ कर एक चुनता है। लौटाता है
-    (matched_or_None, best_similarity_score)।"""
+def _candidate_scores(kr, c, member_cache):
+    """एक candidate RC के member-list में धारक/पिता-पति/माता — तीनों नाम कितने मिलते हैं।
+    लौटाता है (strong_match_count, weighted_composite_score, individual_scores)।"""
+    members = member_cache.get(kr["rc_id"], [])
+    s_head = _best_member_score(c["head_name"], members)
+    s_father = _best_member_score(c["father_husband"], members)
+    s_mother = _best_member_score(c["mother_name"], members)
+    scores = (s_head, s_father, s_mother)
+    strong = sum(1 for s in scores if s >= FIELD_STRONG_THRESHOLD)
+    composite = sum(w * s for w, s in zip(FIELD_WEIGHTS, scores))
+    return strong, composite, s_head
+
+
+def _resolve_by_members(candidates, c, member_cache):
+    """suffix+scheme+units से मिले कई candidates में से — हर candidate RC के पूरे member-list
+    में धारक + पिता/पति + माता — तीनों NFSA नाम ढूँढ कर एक चुनता है (जितने ज़्यादा नाम एक ही
+    candidate में मिलें उतना भरोसा ज़्यादा — सिर्फ धारक के नाम का coincidental score काफ़ी
+    नहीं माना जाता)। लौटाता है (matched_or_None, best_head_name_score)।"""
     scored = sorted(
-        (
-            (kr, _best_member_score(head_name, member_cache.get(kr["rc_id"], [])))
-            for kr in candidates
-        ),
-        key=lambda t: -t[1],
+        ((kr, *_candidate_scores(kr, c, member_cache)) for kr in candidates),
+        key=lambda t: (-t[1], -t[2]),  # (strong_count, composite) दोनों से रैंक
     )
-    best_kr, best_score = scored[0]
-    second_score = scored[1][1] if len(scored) > 1 else 0.0
-    if best_score >= NAME_MATCH_THRESHOLD and (best_score - second_score) >= NAME_MATCH_MARGIN:
-        return best_kr, best_score
-    return None, best_score
+    best_kr, best_strong, best_composite, best_head_score = scored[0]
+    if len(scored) > 1:
+        _, second_strong, second_composite, _ = scored[1]
+    else:
+        second_strong, second_composite = -1, 0.0
+
+    confident = best_strong >= 1 and (
+        best_strong > second_strong
+        or (best_strong == second_strong and (best_composite - second_composite) >= NAME_MATCH_MARGIN)
+    )
+    if confident:
+        return best_kr, best_head_score
+    return None, best_head_score
 
 
 def match_cards(cards, kr_records, month=None, year=None):
@@ -277,7 +298,7 @@ def match_cards(cards, kr_records, month=None, year=None):
             matched = candidates[0]
             match_via = "direct"
         elif len(candidates) > 1:
-            matched, name_score = _resolve_by_members(candidates, c["head_name"], member_cache)
+            matched, name_score = _resolve_by_members(candidates, c, member_cache)
             if matched:
                 match_via = "member_name"
             else:
