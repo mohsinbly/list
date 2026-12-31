@@ -192,25 +192,63 @@ def name_similarity(hindi_name: str, english_name: str) -> float:
 NAME_MATCH_THRESHOLD = 0.62  # इससे कम similarity वाला candidate नाम-मैच नहीं माना जाता
 NAME_MATCH_MARGIN = 0.10     # बराबर strong-match-count होने पर कम-से-कम इतना composite अंतर चाहिए
 FIELD_STRONG_THRESHOLD = 0.60  # इससे ऊपर हो तो वो field candidate के किसी member में "मिल गया" माना जाता है
-FIELD_WEIGHTS = (0.5, 0.3, 0.2)  # धारक, पिता/पति, माता — धारक को सबसे ज़्यादा वज़न
+FIELD_WEIGHTS = (0.6, 0.4)  # धारक, पिता/पति — Key Register/member-list में माता का नाम कभी नहीं मिलता, इसलिए मैचिंग से बाहर रखा
+
+
+_BLANK_NAME_TOKENS = {"na", "nil", "null", "none", "-", "0", "x", "xx", "xxx", "nd", "notavailable"}
+
+
+def _is_blank_name(name) -> bool:
+    """खाली नाम या 'N/A', '-', 'Nil' जैसे placeholder — इन्हें असली नाम मानकर मैच नहीं करना चाहिए,
+    वरना छोटे placeholder किसी भी member-name से coincidentally मिल सकते हैं। देवनागरी अक्षर
+    वाला कोई भी नाम हमेशा असली नाम माना जाता है (placeholder नहीं)।"""
+    raw = (name or "").strip()
+    if not raw:
+        return True
+    if any("\u0900" <= ch <= "\u097f" for ch in raw):
+        return False  # देवनागरी अक्षर मौजूद हैं — यह असली (हिंदी) नाम है
+    v = re.sub(r"[^a-z0-9]", "", raw.lower())
+    return (not v) or v in _BLANK_NAME_TOKENS
 
 
 def _best_member_score(name, members):
-    """एक RC के सभी members में से किसी एक NFSA नाम से सबसे ज़्यादा मिलता member ढूँढता है।"""
-    if not members or not (name or "").strip():
+    """एक RC के सभी members में से किसी एक NFSA नाम से सबसे ज़्यादा मिलता member ढूँढता है।
+    खाली/placeholder नाम (जैसे '-', 'N/A') के लिए 0 लौटाता है — उन्हें मैच करने की कोशिश नहीं करता।"""
+    if not members or _is_blank_name(name):
         return 0.0
     return max(name_similarity(name, m) for m in members)
 
 
+def _is_strong_field_match(name, members):
+    """score threshold से ऊपर हो, इतना काफ़ी नहीं — दो पूरी तरह अलग छोटे नाम भी कभी-कभी
+    अक्षरों के संयोग से ऊँचा ratio दे देते हैं (जैसे 'इशाक' बनाम 'SHAHANA')। असली transliteration
+    हमेशा पहला अक्षर/ध्वनि सही रखता है, इसलिए पहला अक्षर भी मिलना ज़रूरी है।"""
+    if _is_blank_name(name) or not members:
+        return False
+    norm_name = _norm_name(transliterate_hi(name))
+    if not norm_name:
+        return False
+    best_score, best_member = 0.0, ""
+    for m in members:
+        s = name_similarity(name, m)
+        if s > best_score:
+            best_score, best_member = s, m
+    if best_score < FIELD_STRONG_THRESHOLD:
+        return False
+    norm_member = _norm_name(best_member)
+    return bool(norm_member) and norm_member[0] == norm_name[0]
+
+
 def _candidate_scores(kr, c, member_cache):
-    """एक candidate RC के member-list में धारक/पिता-पति/माता — तीनों नाम कितने मिलते हैं।
-    लौटाता है (strong_match_count, weighted_composite_score, individual_scores)।"""
+    """एक candidate RC के member-list में धारक/पिता-पति — दोनों नाम कितने मिलते हैं (माता का नाम
+    शामिल नहीं — Key Register/member-list में वो कभी नहीं आता, इसलिए उसे मैच करने की कोशिश बेकार
+    और भ्रामक होगी)। लौटाता है (strong_match_count, weighted_composite_score, individual_scores)।"""
     members = member_cache.get(kr["rc_id"], [])
     s_head = _best_member_score(c["head_name"], members)
     s_father = _best_member_score(c["father_husband"], members)
-    s_mother = _best_member_score(c["mother_name"], members)
-    scores = (s_head, s_father, s_mother)
-    strong = sum(1 for s in scores if s >= FIELD_STRONG_THRESHOLD)
+    scores = (s_head, s_father)
+    fields = (c["head_name"], c["father_husband"])
+    strong = sum(1 for name in fields if _is_strong_field_match(name, members))
     composite = sum(w * s for w, s in zip(FIELD_WEIGHTS, scores))
     return strong, composite, s_head
 
