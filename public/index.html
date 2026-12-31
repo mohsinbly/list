@@ -294,6 +294,7 @@ $('loadCards').onclick = async () => {
     setStatus(e.message, true);
   } finally {
     $('loadCards').disabled = !shop;
+    $('unmaskBtn').disabled = !(shop && (shop.phh_val || shop.aay_val));
   }
 };
 
