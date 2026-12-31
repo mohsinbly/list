@@ -355,7 +355,7 @@ function render() {
   $('rows').innerHTML = all.length
     ? all.map(c => `<tr>
         <td>${escapeHtml(c.cr)}</td>
-        <td class="font-mono">${escapeHtml(c.ration_card_no)}</td>
+        <td class="font-mono">${escapeHtml(c.masked_rc ?? c.ration_card_no)}</td>
         <td class="font-mono">${escapeHtml(c.full_rc || '—')}</td>
         <td>${escapeHtml(c.head_name)}</td>
         <td>${escapeHtml(c.father_husband)}</td>
@@ -386,7 +386,7 @@ $('download').onclick = () => {
       ['क्र.', 'मास्क्ड RC', 'फुल RC', 'मुखिया', 'पिता/पति', 'माता', 'यूनिट', 'जारी तिथि', 'प्रकार', 'स्थिति'],
       ...data.map(c => [
         c.cr,
-        c.ration_card_no,
+        c.masked_rc ?? c.ration_card_no ?? '',
         c.full_rc || '',
         c.head_name,
         c.father_husband,
