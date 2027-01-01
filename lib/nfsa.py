@@ -180,12 +180,6 @@ def parse_cards(html, card_type):
         if len(cells) < 7 or tr.find("th"):
             continue
         values = [_clean(c.get_text(" ", strip=True)) for c in cells]
-        # कुछ NFSA पेजों पर header row <th> की जगह <td> में होता है (सिर्फ़ bold CSS से स्टाइल
-        # किया हुआ) — ऐसा row ऊपर के दोनों चेक से भी बच जाता है। असली राशन कार्ड नंबर (पूरा या
-        # मास्क्ड) में हमेशा कम-से-कम एक अंक होता है; 'क्र.' कॉलम भी हमेशा एक क्रम-संख्या होता है।
-        # दोनों में कोई अंक न हो तो यह डेटा रो नहीं, हेडर रो है — छोड़ दें।
-        if not re.search(r"\d", values[0]) and not re.search(r"\d", values[1]):
-            continue
         # Keep ration card numbers as strings; never cast to integer.
         output.append({
             "cr": values[0],
