@@ -87,13 +87,10 @@ td,th{padding:10px 12px;border-bottom:1px solid #e8edf3;text-align:left;white-sp
       <th>जारी तिथि</th>
       <th>प्रकार</th>
       <th>स्थिति</th>
-      <th>मैच विधि</th>
-      <th>नाम स्कोर</th>
-      <th>उम्मीदवार (debug)</th>
      </tr>
     </thead>
     <tbody id="rows">
-     <tr><td colspan="13" class="text-slate-500">अभी डेटा लोड नहीं हुआ।</td></tr>
+     <tr><td colspan="10" class="text-slate-500">अभी डेटा लोड नहीं हुआ।</td></tr>
     </tbody>
    </table>
   </div>
@@ -131,7 +128,9 @@ setInterval(clock, 1000);
 async function api(path) {
   const r = await fetch(path, { cache: 'no-store' });
   let j;
-  try { j = await r.json(); } catch (e) {
+  try {
+    j = await r.json();
+  } catch (e) {
     throw new Error('API ने JSON के बजाय invalid response दिया (HTTP ' + r.status + ').');
   }
   if (!r.ok || !j.ok) {
@@ -146,13 +145,19 @@ async function api(path) {
 
 function escapeHtml(v) {
   return String(v ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
   }[c]));
 }
 
 function resetCards() {
-  phh = []; aay = [];
-  $('rows').innerHTML = '<tr><td colspan="13" class="text-slate-500">अभी डेटा लोड नहीं हुआ।</td></tr>';
+  phh = [];
+  aay = [];
+  $('rows').innerHTML =
+    '<tr><td colspan="10" class="text-slate-500">अभी डेटा लोड नहीं हुआ।</td></tr>';
   $('rowCount').textContent = '';
   $('phhCount').textContent = '—';
   $('aayCount').textContent = '—';
@@ -168,7 +173,9 @@ function resetShop() {
 }
 
 function trim(n) {
-  while ($('levels').children.length > n) $('levels').lastChild.remove();
+  while ($('levels').children.length > n) {
+    $('levels').lastChild.remove();
+  }
   shops = [];
   $('shopCount').textContent = '—';
   $('dlShops').disabled = true;
@@ -182,8 +189,11 @@ function addLevel(title, items, label, onPick) {
 
   const sel = document.createElement('select');
   sel.className = 'mt-1 w-full border rounded-lg p-3';
-  sel.innerHTML = '<option value="">चुनें</option>' +
-    items.map((x, i) => `<option value="${i}">${escapeHtml(label(x))}</option>`).join('');
+  sel.innerHTML =
+    '<option value="">चुनें</option>' +
+    items.map((x, i) =>
+      `<option value="${i}">${escapeHtml(label(x))}</option>`
+    ).join('');
 
   sel.onchange = () => {
     const idx = [...$('levels').children].indexOf(box) + 1;
@@ -201,8 +211,10 @@ async function open(item) {
   const mine = ++seq;
   try {
     setStatus(item.name + ' लोड हो रहा है…');
-    const d = await api('/api/list?page=' + encodeURIComponent(item.page) +
-      '&val=' + encodeURIComponent(item.val));
+    const d = await api(
+      '/api/list?page=' + encodeURIComponent(item.page) +
+      '&val=' + encodeURIComponent(item.val)
+    );
     if (mine !== seq) return;
 
     if (d.kind === 'shops') {
@@ -210,16 +222,24 @@ async function open(item) {
       $('shopCount').textContent = d.count;
       $('dlShops').disabled = false;
 
-      addLevel('दुकान', shops,
+      addLevel(
+        'दुकान',
+        shops,
         x => (x.shop_id ? x.shop_name + '-' + x.shop_id : x.shop_name),
         x => {
           shop = x;
           $('loadCards').disabled = false;
+          // सिर्फ तब enable करें जब phh_val या aay_val मौजूद हो
           $('unmaskBtn').disabled = !(x.phh_val || x.aay_val);
-        });
+        }
+      );
     } else {
-      addLevel(d.items.some(x => x.area) ? 'नगर निकाय / ब्लॉक' : 'ग्राम पंचायत / अगला स्तर',
-        d.items, x => (x.area ? x.area + ': ' + x.name : x.name), open);
+      addLevel(
+        d.items.some(x => x.area) ? 'नगर निकाय / ब्लॉक' : 'ग्राम पंचायत / अगला स्तर',
+        d.items,
+        x => (x.area ? x.area + ': ' + x.name : x.name),
+        open
+      );
     }
     setStatus(d.count + ' विकल्प मिले।');
   } catch (e) {
@@ -251,15 +271,19 @@ $('loadCards').onclick = async () => {
     resetCards();
 
     const get = (v, t) =>
-      v ? api('/api/cards?val=' + encodeURIComponent(v) + '&type=' + t).then(x => x.cards)
+      v
+        ? api('/api/cards?val=' + encodeURIComponent(v) + '&type=' + t).then(x => x.cards)
         : Promise.resolve([]);
 
-    const [p, a] = await Promise.all([get(s.phh_val, 'PHH'), get(s.aay_val, 'AAY')]);
+    const [p, a] = await Promise.all([
+      get(s.phh_val, 'PHH'),
+      get(s.aay_val, 'AAY')
+    ]);
 
     if (s !== shop) return;
 
-    phh = p.map(x => ({ ...x, full_rc: '', matched: false, ambiguous: false, match_method: '', name_score: 0, debug_candidates: [] }));
-    aay = a.map(x => ({ ...x, full_rc: '', matched: false, ambiguous: false, match_method: '', name_score: 0, debug_candidates: [] }));
+    phh = p.map(x => ({ ...x, full_rc: '', matched: false, ambiguous: false }));
+    aay = a.map(x => ({ ...x, full_rc: '', matched: false, ambiguous: false }));
 
     render();
     $('download').disabled = !(phh.length || aay.length);
@@ -314,11 +338,14 @@ $('unmaskBtn').onclick = async () => {
 
 $('dlShops').onclick = () => {
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb,
+  XLSX.utils.book_append_sheet(
+    wb,
     XLSX.utils.aoa_to_sheet([
       ['कोड', 'दुकान', 'दुकान ID', 'PHH', 'AAY'],
       ...shops.map(x => [x.shop_code, x.shop_name, x.shop_id, x.phh_count, x.aay_count])
-    ]), 'Shops');
+    ]),
+    'Shops'
+  );
   XLSX.writeFile(wb, 'UP_NFSA_Shops.xlsx');
 };
 
@@ -328,7 +355,7 @@ function render() {
   $('rows').innerHTML = all.length
     ? all.map(c => `<tr>
         <td>${escapeHtml(c.cr)}</td>
-        <td class="font-mono">${escapeHtml(c.ration_card_no)}</td>
+        <td class="font-mono">${escapeHtml(c.masked_rc ?? c.ration_card_no)}</td>
         <td class="font-mono">${escapeHtml(c.full_rc || '—')}</td>
         <td>${escapeHtml(c.head_name)}</td>
         <td>${escapeHtml(c.father_husband)}</td>
@@ -336,7 +363,9 @@ function render() {
         <td>${escapeHtml(c.units)}</td>
         <td>${escapeHtml(c.issue_date)}</td>
         <td><span class="px-2 py-1 rounded ${
-          c.card_type === 'AAY' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'
+          c.card_type === 'AAY'
+            ? 'bg-amber-100 text-amber-800'
+            : 'bg-blue-100 text-blue-800'
         }">${escapeHtml(c.card_type)}</span></td>
         <td>${
           c.matched
@@ -345,11 +374,8 @@ function render() {
               ? '<span class="px-2 py-1 rounded bg-amber-100 text-amber-800">अस्पष्ट</span>'
               : '<span class="px-2 py-1 rounded bg-rose-100 text-rose-800">बिना मैच</span>'
         }</td>
-        <td>${escapeHtml(c.match_method || '')}</td>
-        <td>${c.name_score ? c.name_score.toFixed(2) : ''}</td>
-        <td style="max-width:260px;white-space:normal;">${escapeHtml((c.debug_candidates || []).join(' | '))}</td>
       </tr>`).join('')
-    : '<tr><td colspan="13">कोई रिकॉर्ड नहीं मिला।</td></tr>';
+    : '<tr><td colspan="10">कोई रिकॉर्ड नहीं मिला।</td></tr>';
 }
 
 $('download').onclick = () => {
@@ -359,10 +385,19 @@ $('download').onclick = () => {
     const rows = [
       ['क्र.', 'मास्क्ड RC', 'फुल RC', 'मुखिया', 'पिता/पति', 'माता', 'यूनिट', 'जारी तिथि', 'प्रकार', 'स्थिति', 'मैच विधि', 'नाम स्कोर', 'उम्मीदवार (debug)'],
       ...data.map(c => [
-        c.cr, c.ration_card_no, c.full_rc || '', c.head_name, c.father_husband,
-        c.mother_name, c.units, c.issue_date, c.card_type,
+        c.cr,
+        c.masked_rc ?? c.ration_card_no ?? '',
+        c.full_rc || '',
+        c.head_name,
+        c.father_husband,
+        c.mother_name,
+        c.units,
+        c.issue_date,
+        c.card_type,
         c.matched ? 'matched' : c.ambiguous ? 'ambiguous' : 'unmatched',
-        c.match_method || '', c.name_score || '', (c.debug_candidates || []).join(' | ')
+        c.match_via || '',
+        c.name_score ?? '',
+        c.candidates_debug || ''
       ])
     ];
     return XLSX.utils.aoa_to_sheet(rows);
