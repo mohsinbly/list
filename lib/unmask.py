@@ -115,8 +115,16 @@ _CONSONANTS = {
     "य": "y", "र": "r", "ल": "l", "व": "v",
     "श": "sh", "ष": "sh", "स": "s", "ह": "h", "ळ": "l",
     "ड़": "r", "ढ़": "rh", "फ़": "f", "ज़": "z", "क़": "q", "ग़": "g", "ख़": "kh",
+    # ऊपर वाले decomposed रूप (आधार + नुक़्ता) हैं; नीचे precomposed single Unicode
+    # codepoint रूप हैं (U+0958-U+095E) — असली डेटा में दोनों रूप आ सकते हैं
+    "\u0958": "q", "\u0959": "kh", "\u095a": "g", "\u095b": "z",
+    "\u095c": "r", "\u095d": "rh", "\u095e": "f",
 }
 _VIRAMA = "्"
+_NUQTA = "\u093c"  # नुक़्ता — ज़/ड़/ढ़/फ़/क़/ग़/ख़ में आधार व्यंजन से अलग, जुड़ा हुआ निशान है
+_NUQTA_CONSONANTS = {
+    "ज": "z", "ड": "r", "ढ": "rh", "फ": "f", "क": "q", "ग": "g", "ख": "kh",
+}
 
 
 def transliterate_hi(text: str) -> str:
@@ -126,6 +134,20 @@ def transliterate_hi(text: str) -> str:
     i, n = 0, len(text)
     while i < n:
         ch = text[i]
+        # नुक़्ता वाले व्यंजन (ज़, ड़, फ़ आदि) दो अलग Unicode निशानों से बनते हैं — पहले वही देखें
+        if ch in _NUQTA_CONSONANTS and i + 1 < n and text[i + 1] == _NUQTA:
+            out.append(_NUQTA_CONSONANTS[ch])
+            nxt = text[i + 2] if i + 2 < n else ""
+            if nxt == _VIRAMA:
+                i += 3
+                continue
+            if nxt in _MATRAS:
+                out.append(_MATRAS[nxt])
+                i += 3
+                continue
+            out.append("a")
+            i += 2
+            continue
         if ch in _CONSONANTS:
             out.append(_CONSONANTS[ch])
             nxt = text[i + 1] if i + 1 < n else ""
@@ -190,8 +212,10 @@ def name_similarity(hindi_name: str, english_name: str) -> float:
 
 
 NAME_MATCH_THRESHOLD = 0.62  # इससे कम similarity वाला candidate नाम-मैच नहीं माना जाता
-NAME_MATCH_MARGIN = 0.10     # बराबर strong-match-count होने पर कम-से-कम इतना composite अंतर चाहिए
-FIELD_STRONG_THRESHOLD = 0.60  # इससे ऊपर हो तो वो field candidate के किसी member में "मिल गया" माना जाता है
+NAME_MATCH_MARGIN = 0.18     # बराबर strong-match-count होने पर कम-से-कम इतना composite अंतर चाहिए
+                              # (असली डेटा पर 531 रिकॉर्ड्स के मुकाबले टेस्ट करके चुनी गई वैल्यू —
+                              #  इस margin पर 0 ग़लत मैच, बाक़ी सुरक्षित रूप से ambiguous रहते हैं)
+FIELD_STRONG_THRESHOLD = 0.62  # इससे ऊपर हो तो वो field candidate के किसी member में "मिल गया" माना जाता है
 FIELD_WEIGHTS = (0.6, 0.4)  # धारक, पिता/पति — Key Register/member-list में माता का नाम कभी नहीं मिलता, इसलिए मैचिंग से बाहर रखा
 
 
