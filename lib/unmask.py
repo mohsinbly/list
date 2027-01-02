@@ -1,4 +1,4 @@
-"""NFSA मास्क्ड RC + SmartPDS Key Register → Full RC मैचिंग।"""
+"""NFSA मास्क्ड RC + SmartPDS Key Register → Full RC मैचिंग (हिंदी रूप सहित)।"""
 from __future__ import annotations
 
 import os
@@ -6,11 +6,13 @@ import re
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from lib.en2hi import convert_name as en_to_hi_convert
+
 KEYREGISTER_ENDPOINT = "https://smartpds.up.gov.in/Epos_Spring/KeyRegister/getfpsKeyRegisterCardsList"
 SRC_TRANS_ENDPOINT = "https://smartpds.up.gov.in/Epos_Spring/sdms/SRC_Trans_Int"
 TIMEOUT = (8, 30)
-MEMBER_TIMEOUT = (6, 15)       # SRC_Trans_Int हर candidate RC के लिए — ज़्यादा candidates होने पर जल्दी fail हो
-MEMBER_FETCH_CONCURRENCY = 8   # ambiguous groups के candidates parallel में fetch होते हैं
+MEMBER_TIMEOUT = (6, 15)
+MEMBER_FETCH_CONCURRENCY = 8
 
 
 def normalize_scheme(value: str) -> str:
@@ -23,7 +25,6 @@ def normalize_scheme(value: str) -> str:
 
 
 def fetch_key_register(fps_id, month, year, dist_code, afso_code):
-    """SmartPDS Key Register से पूरी फुल-RC सूची लाता है।"""
     headers = {
         "Accept": "application/json, text/plain, */*",
         "Content-Type": "application/json;charset=UTF-8",
@@ -61,9 +62,6 @@ def fetch_key_register(fps_id, month, year, dist_code, afso_code):
 
 
 def fetch_rc_members(rc_id, month, year):
-    """SRC_Trans_Int API से एक RC नंबर के सभी members के अंग्रेज़ी नाम लाता है
-    (Key Register का family_head खाली/NA रहता है — असली नाम यहीं से आते हैं,
-    जितने यूनिट उतने members)।"""
     headers = {
         "Accept": "application/json, text/plain, */*",
         "Content-Type": "application/json",
@@ -78,8 +76,6 @@ def fetch_rc_members(rc_id, month, year):
         "month": str(month),
         "year": str(year),
         "src_no": str(rc_id),
-        # Key Register वाले cookie-session में captcha की सर्वर-साइड जाँच नहीं होती
-        # (पुराने सिस्टम में भी यही dummy values verified तरीके से काम कर रही थीं)।
         "captcha": "000000",
         "salt": "00000000-0000-0000-0000-000000000000",
     }
@@ -96,8 +92,8 @@ def _suffix(rc: str) -> str:
     return (rc or "").strip()[-2:]
 
 
-# --- देवनागरी → रोमन लिप्यंतरण (name fuzzy-matching के लिए, linguistically सटीक
-# होना ज़रूरी नहीं — सिर्फ तुलना के लिए काफ़ी पास होना चाहिए) ---------------------
+# ---------- देवनागरी → रोमन लिप्यंतरण ----------
+
 _VOWELS = {
     "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri",
     "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au", "अं": "an", "अः": "ah",
@@ -115,26 +111,22 @@ _CONSONANTS = {
     "य": "y", "र": "r", "ल": "l", "व": "v",
     "श": "sh", "ष": "sh", "स": "s", "ह": "h", "ळ": "l",
     "ड़": "r", "ढ़": "rh", "फ़": "f", "ज़": "z", "क़": "q", "ग़": "g", "ख़": "kh",
-    # ऊपर वाले decomposed रूप (आधार + नुक़्ता) हैं; नीचे precomposed single Unicode
-    # codepoint रूप हैं (U+0958-U+095E) — असली डेटा में दोनों रूप आ सकते हैं
     "\u0958": "q", "\u0959": "kh", "\u095a": "g", "\u095b": "z",
     "\u095c": "r", "\u095d": "rh", "\u095e": "f",
 }
 _VIRAMA = "्"
-_NUQTA = "\u093c"  # नुक़्ता — ज़/ड़/ढ़/फ़/क़/ग़/ख़ में आधार व्यंजन से अलग, जुड़ा हुआ निशान है
+_NUQTA = "\u093c"
 _NUQTA_CONSONANTS = {
     "ज": "z", "ड": "r", "ढ": "rh", "फ": "f", "क": "q", "ग": "g", "ख": "kh",
 }
 
 
 def transliterate_hi(text: str) -> str:
-    """देवनागरी नाम को रोमन में बदलता है ताकि Key Register के अंग्रेज़ी नाम से तुलना हो सके।"""
     text = (text or "").strip()
     out = []
     i, n = 0, len(text)
     while i < n:
         ch = text[i]
-        # नुक़्ता वाले व्यंजन (ज़, ड़, फ़ आदि) दो अलग Unicode निशानों से बनते हैं — पहले वही देखें
         if ch in _NUQTA_CONSONANTS and i + 1 < n and text[i + 1] == _NUQTA:
             out.append(_NUQTA_CONSONANTS[ch])
             nxt = text[i + 2] if i + 2 < n else ""
@@ -158,7 +150,7 @@ def transliterate_hi(text: str) -> str:
                 out.append(_MATRAS[nxt])
                 i += 2
                 continue
-            out.append("a")  # default/schwa vowel
+            out.append("a")
             i += 1
             continue
         if ch in _VOWELS:
@@ -166,7 +158,6 @@ def transliterate_hi(text: str) -> str:
             i += 1
             continue
         if ch in _MATRAS:
-            # orphan matra (should normally follow a consonant) — skip safely
             i += 1
             continue
         if ch.isalnum():
@@ -179,16 +170,13 @@ def transliterate_hi(text: str) -> str:
 
 def _norm_name(text: str) -> str:
     return re.sub(r"[^a-z ]", "", (text or "").lower()).strip()
-    
+
 
 def _partial_ratio(a: str, b: str) -> float:
-    """rapidfuzz जैसा partial-ratio: छोटे string को बड़े string के हर window से मिलाता है।"""
     import difflib
     if not a or not b:
         return 0.0
     shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
-    if len(shorter) > len(longer):
-        return 0.0
     best = 0.0
     step = max(1, len(longer) - len(shorter) + 1)
     for i in range(step):
@@ -200,7 +188,6 @@ def _partial_ratio(a: str, b: str) -> float:
 
 
 def name_similarity(hindi_name: str, english_name: str) -> float:
-    """NFSA का हिंदी 'धारक का नाम' और Key Register का अंग्रेज़ी family_head कितना मिलते हैं (0–1)।"""
     import difflib
     a = _norm_name(transliterate_hi(hindi_name))
     b = _norm_name(english_name)
@@ -211,44 +198,33 @@ def name_similarity(hindi_name: str, english_name: str) -> float:
     return max(full, partial)
 
 
-NAME_MATCH_THRESHOLD = 0.62  # इससे कम similarity वाला candidate नाम-मैच नहीं माना जाता
-NAME_MATCH_MARGIN = 0.18     # बराबर strong-match-count होने पर कम-से-कम इतना composite अंतर चाहिए
-                              # (असली डेटा पर 531 रिकॉर्ड्स के मुकाबले टेस्ट करके चुनी गई वैल्यू —
-                              #  इस margin पर 0 ग़लत मैच, बाक़ी सुरक्षित रूप से ambiguous रहते हैं)
-FIELD_STRONG_THRESHOLD = 0.62  # इससे ऊपर हो तो वो field candidate के किसी member में "मिल गया" माना जाता है
-MIN_COMPOSITE_FLOOR = 0.45     # इससे कम weighted composite वाला candidate कभी 'मैच' नहीं माना जाता
-                                # (चाहे बाक़ी candidates से कितना भी आगे क्यों न हो — शुद्ध संयोग रोकने के लिए)
-FIELD_WEIGHTS = (0.6, 0.4)  # धारक, पिता/पति — Key Register/member-list में माता का नाम कभी नहीं मिलता, इसलिए मैचिंग से बाहर रखा
-
+NAME_MATCH_THRESHOLD = 0.62
+NAME_MATCH_MARGIN = 0.18
+FIELD_STRONG_THRESHOLD = 0.62
+MIN_COMPOSITE_FLOOR = 0.45
+MODERATE_FIELD_FLOOR = 0.55
+FIELD_WEIGHTS = (0.6, 0.4)
 
 _BLANK_NAME_TOKENS = {"na", "nil", "null", "none", "-", "0", "x", "xx", "xxx", "nd", "notavailable"}
 
 
 def _is_blank_name(name) -> bool:
-    """खाली नाम या 'N/A', '-', 'Nil' जैसे placeholder — इन्हें असली नाम मानकर मैच नहीं करना चाहिए,
-    वरना छोटे placeholder किसी भी member-name से coincidentally मिल सकते हैं। देवनागरी अक्षर
-    वाला कोई भी नाम हमेशा असली नाम माना जाता है (placeholder नहीं)।"""
     raw = (name or "").strip()
     if not raw:
         return True
     if any("\u0900" <= ch <= "\u097f" for ch in raw):
-        return False  # देवनागरी अक्षर मौजूद हैं — यह असली (हिंदी) नाम है
+        return False
     v = re.sub(r"[^a-z0-9]", "", raw.lower())
     return (not v) or v in _BLANK_NAME_TOKENS
 
 
 def _best_member_score(name, members):
-    """एक RC के सभी members में से किसी एक NFSA नाम से सबसे ज़्यादा मिलता member ढूँढता है।
-    खाली/placeholder नाम (जैसे '-', 'N/A') के लिए 0 लौटाता है — उन्हें मैच करने की कोशिश नहीं करता।"""
     if not members or _is_blank_name(name):
         return 0.0
     return max(name_similarity(name, m) for m in members)
 
 
 def _is_strong_field_match(name, members):
-    """score threshold से ऊपर हो, इतना काफ़ी नहीं — दो पूरी तरह अलग छोटे नाम भी कभी-कभी
-    अक्षरों के संयोग से ऊँचा ratio दे देते हैं (जैसे 'इशाक' बनाम 'SHAHANA')। असली transliteration
-    हमेशा पहला अक्षर/ध्वनि सही रखता है, इसलिए पहला अक्षर भी मिलना ज़रूरी है।"""
     if _is_blank_name(name) or not members:
         return False
     norm_name = _norm_name(transliterate_hi(name))
@@ -266,34 +242,19 @@ def _is_strong_field_match(name, members):
 
 
 def _candidate_scores(kr, c, member_cache):
-    """एक candidate RC के member-list में धारक/पिता-पति — दोनों नाम कितने मिलते हैं (माता का नाम
-    शामिल नहीं — Key Register/member-list में वो कभी नहीं आता, इसलिए उसे मैच करने की कोशिश बेकार
-    और भ्रामक होगी)। लौटाता है (strong_match_count, weighted_composite_score, individual_scores)।"""
     members = member_cache.get(kr["rc_id"], [])
     s_head = _best_member_score(c["head_name"], members)
     s_father = _best_member_score(c["father_husband"], members)
-    scores = (s_head, s_father)
     fields = (c["head_name"], c["father_husband"])
     strong = sum(1 for name in fields if _is_strong_field_match(name, members))
-    composite = sum(w * s for w, s in zip(FIELD_WEIGHTS, scores))
+    composite = sum(w * s for w, s in zip(FIELD_WEIGHTS, (s_head, s_father)))
     return strong, composite, s_head, s_father
 
 
-MODERATE_FIELD_FLOOR = 0.55  # कोई single field 'strong' (0.62+) न हो, फिर भी दोनों fields
-                              # (धारक + पिता/पति) इससे ऊपर हों तो साथ मिलकर भरोसेमंद माना जाता है
-
-
 def _resolve_by_members(candidates, c, member_cache):
-    """suffix+scheme+units से मिले कई candidates में से — हर candidate RC के पूरे member-list
-    में धारक + पिता/पति — दोनों NFSA नाम ढूँढ कर एक चुनता है। दो तरीकों से 'भरोसेमंद' माना जाता है:
-    (A) कोई एक field अकेले ही strongly match करे (पहला अक्षर भी मिलाकर), या
-    (B) कोई single field अकेले strong न हो, पर धारक और पिता/पति — दोनों एक साथ moderate स्तर पर
-        मिलें (ताकि सिर्फ एक field के थोड़े-से coincidental score पर — जैसे दूसरे candidate का
-        data ही खाली होने की वजह से — कोई ग़लत मैच न बन जाए)।
-    किसी भी तरीके से resolve न हो तो ambiguous रहता है। लौटाता है (matched_or_None, best_head_score)।"""
     scored = sorted(
         ((kr, *_candidate_scores(kr, c, member_cache)) for kr in candidates),
-        key=lambda t: (-t[1], -t[2]),  # (strong_count, composite) दोनों से रैंक
+        key=lambda t: (-t[1], -t[2]),
     )
     best_kr, best_strong, best_composite, best_head, best_father = scored[0]
     if len(scored) > 1:
@@ -308,10 +269,6 @@ def _resolve_by_members(candidates, c, member_cache):
     )
     effective_strong = best_strong + (1 if both_moderate else 0)
 
-    # effective_strong>=1 ज़रूरी है — यानी या तो कोई field अकेले strongly मिले, या दोनों fields
-    # साथ में moderate स्तर पर मिलें। सिर्फ composite-margin के भरोसे कभी फ़ैसला नहीं होता, वरना
-    # जब दूसरे candidate का member-data ही खाली/असफल हो (fetch fail), तब कोई भी मामूली coincidental
-    # score 'जीत' जाता — भले ही असली candidate पर कोई ठोस सबूत न हो (जैसा पहले एक केस में हुआ था)।
     confident = (
         effective_strong >= 1
         and best_composite >= MIN_COMPOSITE_FLOOR
@@ -326,19 +283,11 @@ def _resolve_by_members(candidates, c, member_cache):
 
 
 def match_cards(cards, kr_records, month=None, year=None):
-    """हर NFSA कार्ड के लिए: (1) RC के आख़िरी 2 अंक + (2) PHH/AAY type + (3) यूनिट — इन
-    तीनों से Key Register में candidates खोजता है। एक ही candidate मिले तो वही फ़ाइनल।
-    कई मिलें तो हर candidate RC के पूरे member-list (SRC_Trans_Int, अंग्रेज़ी नामों के साथ)
-    में NFSA के 'धारक का नाम' (हिंदी, transliterate करके) से मिलान करता है — जो भी candidate
-    का कोई member सबसे ज़्यादा और भरोसे लायक ढंग से मिलता है वही फ़ाइनल माना जाता है; कोई
-    भरोसेमंद मैच न मिले तो ambiguous रहता है। month/year न दिए जाएँ तो member-list fetch
-    नहीं होती (candidates वैसे ही ambiguous रहेंगे, जैसा पहले होता था)।"""
     index = {}
     for kr in kr_records:
         key = (_suffix(kr["rc_id"]), kr["scheme"], int(kr["units"] or 0))
         index.setdefault(key, []).append(kr)
 
-    # --- पहला पास: हर कार्ड के candidates निकालो, और किन RC का member-list चाहिए वो जोड़ो ---
     prepared = []
     needed_rc_ids = set()
     for c in cards:
@@ -349,7 +298,6 @@ def match_cards(cards, kr_records, month=None, year=None):
 
         candidates = index.get((suffix, scheme, units), [])
         if not candidates:
-            # scheme सही न मिले तो सिर्फ suffix + units से भी देख लें
             loose = []
             for (sf, sc, un), lst in index.items():
                 if sf == suffix and un == units:
@@ -360,7 +308,6 @@ def match_cards(cards, kr_records, month=None, year=None):
         if len(candidates) > 1 and month and year:
             needed_rc_ids.update(kr["rc_id"] for kr in candidates)
 
-    # --- दूसरा पास: सिर्फ ambiguous groups के candidates के member-list parallel में fetch करो ---
     member_cache = {}
     if needed_rc_ids:
         with ThreadPoolExecutor(max_workers=MEMBER_FETCH_CONCURRENCY) as ex:
@@ -370,9 +317,8 @@ def match_cards(cards, kr_records, month=None, year=None):
                 try:
                     member_cache[rc] = fut.result()
                 except Exception:
-                    member_cache[rc] = []  # fetch असफल — वो candidate resolve नहीं होगा, ambiguous रहेगा
+                    member_cache[rc] = []
 
-    # --- तीसरा पास: हर कार्ड को फ़ाइनल result दो ---
     results = []
     for c, scheme, candidates in prepared:
         masked = c["ration_card_no"]
@@ -390,7 +336,6 @@ def match_cards(cards, kr_records, month=None, year=None):
             else:
                 ambiguous = True
 
-        # --- डीबग जानकारी: ambiguous/unmatched केस में असली वजह दिखाने के लिए ---
         debug_bits = []
         for kr in candidates[:6]:
             members = member_cache.get(kr["rc_id"], [])
@@ -399,12 +344,20 @@ def match_cards(cards, kr_records, month=None, year=None):
             debug_bits.append(f"{kr['rc_id']}:{names_txt}({sim:.2f})")
         candidates_debug = " | ".join(debug_bits)
 
+        # --- हिंदी नाम रूप (en2hi से) ---
+        hi_head = en_to_hi_convert(c.get("head_name") or "")
+        hi_father = en_to_hi_convert(c.get("father_husband") or "")
+
         results.append({
             "cr": c["cr"],
             "masked_rc": masked,
             "full_rc": matched["rc_id"] if matched else "",
             "head_name": c["head_name"],
+            "head_name_hi": (hi_head.get("candidates") or [{}])[0].get("hindi", "") if hi_head.get("candidates") else "",
+            "head_name_hi_status": hi_head.get("status", ""),
             "father_husband": c["father_husband"],
+            "father_husband_hi": (hi_father.get("candidates") or [{}])[0].get("hindi", "") if hi_father.get("candidates") else "",
+            "father_husband_hi_status": hi_father.get("status", ""),
             "mother_name": c["mother_name"],
             "units": c["units"],
             "issue_date": c["issue_date"],
