@@ -216,6 +216,8 @@ NAME_MATCH_MARGIN = 0.18     # बराबर strong-match-count होने �
                               # (असली डेटा पर 531 रिकॉर्ड्स के मुकाबले टेस्ट करके चुनी गई वैल्यू —
                               #  इस margin पर 0 ग़लत मैच, बाक़ी सुरक्षित रूप से ambiguous रहते हैं)
 FIELD_STRONG_THRESHOLD = 0.62  # इससे ऊपर हो तो वो field candidate के किसी member में "मिल गया" माना जाता है
+MIN_COMPOSITE_FLOOR = 0.45     # इससे कम weighted composite वाला candidate कभी 'मैच' नहीं माना जाता
+                                # (चाहे बाक़ी candidates से कितना भी आगे क्यों न हो — शुद्ध संयोग रोकने के लिए)
 FIELD_WEIGHTS = (0.6, 0.4)  # धारक, पिता/पति — Key Register/member-list में माता का नाम कभी नहीं मिलता, इसलिए मैचिंग से बाहर रखा
 
 
@@ -274,31 +276,53 @@ def _candidate_scores(kr, c, member_cache):
     fields = (c["head_name"], c["father_husband"])
     strong = sum(1 for name in fields if _is_strong_field_match(name, members))
     composite = sum(w * s for w, s in zip(FIELD_WEIGHTS, scores))
-    return strong, composite, s_head
+    return strong, composite, s_head, s_father
+
+
+MODERATE_FIELD_FLOOR = 0.55  # कोई single field 'strong' (0.62+) न हो, फिर भी दोनों fields
+                              # (धारक + पिता/पति) इससे ऊपर हों तो साथ मिलकर भरोसेमंद माना जाता है
 
 
 def _resolve_by_members(candidates, c, member_cache):
     """suffix+scheme+units से मिले कई candidates में से — हर candidate RC के पूरे member-list
-    में धारक + पिता/पति + माता — तीनों NFSA नाम ढूँढ कर एक चुनता है (जितने ज़्यादा नाम एक ही
-    candidate में मिलें उतना भरोसा ज़्यादा — सिर्फ धारक के नाम का coincidental score काफ़ी
-    नहीं माना जाता)। लौटाता है (matched_or_None, best_head_name_score)।"""
+    में धारक + पिता/पति — दोनों NFSA नाम ढूँढ कर एक चुनता है। दो तरीकों से 'भरोसेमंद' माना जाता है:
+    (A) कोई एक field अकेले ही strongly match करे (पहला अक्षर भी मिलाकर), या
+    (B) कोई single field अकेले strong न हो, पर धारक और पिता/पति — दोनों एक साथ moderate स्तर पर
+        मिलें (ताकि सिर्फ एक field के थोड़े-से coincidental score पर — जैसे दूसरे candidate का
+        data ही खाली होने की वजह से — कोई ग़लत मैच न बन जाए)।
+    किसी भी तरीके से resolve न हो तो ambiguous रहता है। लौटाता है (matched_or_None, best_head_score)।"""
     scored = sorted(
         ((kr, *_candidate_scores(kr, c, member_cache)) for kr in candidates),
         key=lambda t: (-t[1], -t[2]),  # (strong_count, composite) दोनों से रैंक
     )
-    best_kr, best_strong, best_composite, best_head_score = scored[0]
+    best_kr, best_strong, best_composite, best_head, best_father = scored[0]
     if len(scored) > 1:
-        _, second_strong, second_composite, _ = scored[1]
+        _, second_strong, second_composite, _, _ = scored[1]
     else:
         second_strong, second_composite = -1, 0.0
 
-    confident = best_strong >= 1 and (
-        best_strong > second_strong
-        or (best_strong == second_strong and (best_composite - second_composite) >= NAME_MATCH_MARGIN)
+    both_moderate = (
+        best_strong == 0
+        and best_head >= MODERATE_FIELD_FLOOR
+        and best_father >= MODERATE_FIELD_FLOOR
+    )
+    effective_strong = best_strong + (1 if both_moderate else 0)
+
+    # effective_strong>=1 ज़रूरी है — यानी या तो कोई field अकेले strongly मिले, या दोनों fields
+    # साथ में moderate स्तर पर मिलें। सिर्फ composite-margin के भरोसे कभी फ़ैसला नहीं होता, वरना
+    # जब दूसरे candidate का member-data ही खाली/असफल हो (fetch fail), तब कोई भी मामूली coincidental
+    # score 'जीत' जाता — भले ही असली candidate पर कोई ठोस सबूत न हो (जैसा पहले एक केस में हुआ था)।
+    confident = (
+        effective_strong >= 1
+        and best_composite >= MIN_COMPOSITE_FLOOR
+        and (
+            effective_strong > second_strong
+            or (effective_strong == second_strong and (best_composite - second_composite) >= NAME_MATCH_MARGIN)
+        )
     )
     if confident:
-        return best_kr, best_head_score
-    return None, best_head_score
+        return best_kr, best_head
+    return None, best_head
 
 
 def match_cards(cards, kr_records, month=None, year=None):
