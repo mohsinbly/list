@@ -1,36 +1,110 @@
-"""NFSA मास्क्ड RC + SmartPDS Key Register → Full RC मैचिंग।"""
+
 from __future__ import annotations
 
 import os
 import re
+import time
+import unicodedata
 import difflib
 import requests
+
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-KEYREGISTER_ENDPOINT = "https://smartpds.up.gov.in/Epos_Spring/KeyRegister/getfpsKeyRegisterCardsList"
-SRC_TRANS_ENDPOINT = "https://smartpds.up.gov.in/Epos_Spring/sdms/SRC_Trans_Int"
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+KEYREGISTER_ENDPOINT = (
+    "https://smartpds.up.gov.in/Epos_Spring/KeyRegister/"
+    "getfpsKeyRegisterCardsList"
+)
+
+SRC_TRANS_ENDPOINT = (
+    "https://smartpds.up.gov.in/Epos_Spring/sdms/SRC_Trans_Int"
+)
+
 TIMEOUT = (8, 30)
-MEMBER_TIMEOUT = (6, 15)
+MEMBER_TIMEOUT = (8, 20)
 MEMBER_FETCH_CONCURRENCY = 8
+API_RETRIES = 2
+
+NAME_MATCH_THRESHOLD = 0.78
+NAME_MATCH_MARGIN = 0.12
+
+FIELD_WEIGHTS = (0.60, 0.40)
+
+BLANK_NAMES = {
+    "", "na", "n/a", "nil", "null", "none",
+    "-", "0", "x", "xx", "xxx", "nd",
+    "notavailable"
+}
 
 
-def normalize_scheme(value: str) -> str:
-    v = (value or "").strip().upper()
-    if "AAY" in v or "अन्त" in v or "अंत" in v or "ANTYODAYA" in v:
+# ============================================================
+# 1. SCHEME NORMALIZATION
+# ============================================================
+
+def normalize_scheme(value):
+
+    v = str(value or "").strip().upper()
+
+    if any(x in v for x in (
+        "AAY", "ANTYODAYA", "अन्त", "अंत"
+    )):
         return "AAY"
+
     if "PHH" in v or "पात्र" in v:
         return "PHH"
-    return v
+
+    return ""
 
 
-def fetch_key_register(fps_id, month, year, dist_code, afso_code):
+# ============================================================
+# 2. UNIT NORMALIZATION
+# ============================================================
+
+def normalize_units(value):
+
+    if value is None:
+        return 0
+
+    if isinstance(value, (int, float)):
+        return int(value)
+
+    value = str(value).strip()
+
+    # Examples: 1+1 = 2, 2+2 = 4
+    if re.search(r"[+,]", value):
+        parts = re.findall(r"\d+", value)
+        return sum(int(x) for x in parts)
+
+    digits = re.sub(r"\D", "", value)
+
+    return int(digits) if digits else 0
+
+
+# ============================================================
+# 3. FETCH SMARTPDS KEY REGISTER
+# ============================================================
+
+def fetch_key_register(
+    fps_id,
+    month,
+    year,
+    dist_code,
+    afso_code
+):
+
     headers = {
         "Accept": "application/json, text/plain, */*",
         "Content-Type": "application/json;charset=UTF-8",
         "Origin": "https://smartpds.up.gov.in",
         "Referer": "https://smartpds.up.gov.in/Epos_Spring/",
     }
+
     cookie = os.environ.get("SMARTPDS_COOKIE")
+
     if cookie:
         headers["Cookie"] = cookie
 
@@ -41,308 +115,758 @@ def fetch_key_register(fps_id, month, year, dist_code, afso_code):
         "afso_code": str(afso_code),
         "fps_id": str(fps_id),
     }
-    r = requests.post(KEYREGISTER_ENDPOINT, headers=headers, json=payload, timeout=TIMEOUT)
-    r.raise_for_status()
-    data = r.json()
 
-    if str(data.get("rep_code")) != "200" or not isinstance(data.get("data"), list):
-        raise RuntimeError(data.get("rep_message") or "SmartPDS Key Register असफल")
+    last_error = None
 
-    records = []
-    for row in data["data"]:
-        records.append({
-            "rc_id": str(row.get("rc_id") or "").strip(),
-            "units": int(row.get("units") or 0),
-            "family_head": row.get("family_head") or "",
-            "scheme_name_en": row.get("scheme_name_en") or "",
-            "scheme": normalize_scheme(row.get("scheme_name_en") or ""),
-        })
-    return {"header": data.get("heading") or data.get("header") or "", "records": records}
+    for attempt in range(API_RETRIES + 1):
 
+        try:
+
+            response = requests.post(
+                KEYREGISTER_ENDPOINT,
+                headers=headers,
+                json=payload,
+                timeout=TIMEOUT
+            )
+
+            response.raise_for_status()
+
+            data = response.json()
+
+            if str(data.get("rep_code")) != "200":
+                raise RuntimeError(
+                    data.get("rep_message")
+                    or "Key Register API failed"
+                )
+
+            if not isinstance(data.get("data"), list):
+                raise RuntimeError("Invalid Key Register response")
+
+            records = []
+
+            for row in data["data"]:
+
+                rc_id = str(row.get("rc_id") or "").strip()
+
+                if not rc_id:
+                    continue
+
+                scheme_name = row.get("scheme_name_en") or ""
+
+                records.append({
+                    "rc_id": rc_id,
+                    "units": normalize_units(row.get("units")),
+                    "family_head": row.get("family_head") or "",
+                    "scheme_name_en": scheme_name,
+                    "scheme": normalize_scheme(scheme_name),
+                })
+
+            # Remove duplicate RC records
+            unique = {}
+
+            for record in records:
+                unique[record["rc_id"]] = record
+
+            return {
+                "header": data.get("heading") or data.get("header") or "",
+                "records": list(unique.values())
+            }
+
+        except Exception as exc:
+
+            last_error = exc
+
+            if attempt < API_RETRIES:
+                time.sleep(1.5 * (attempt + 1))
+
+    raise RuntimeError(
+        f"Key Register API Error: {last_error}"
+    )
+
+
+# ============================================================
+# 4. FETCH RC MEMBER NAMES
+# ============================================================
 
 def fetch_rc_members(rc_id, month, year):
+
+    cookie = os.environ.get("SMARTPDS_COOKIE")
+    captcha = os.environ.get("SMARTPDS_CAPTCHA")
+    salt = os.environ.get("SMARTPDS_SALT")
+
+    if not cookie:
+        raise RuntimeError("SMARTPDS_COOKIE missing")
+
+    if not captcha or not salt:
+        raise RuntimeError(
+            "Valid authorized CAPTCHA/SALT required"
+        )
+
     headers = {
-        "Accept": "application/json, text/plain, */*",
+        "Accept": "application/json",
         "Content-Type": "application/json",
         "Origin": "https://smartpds.up.gov.in",
         "Referer": "https://smartpds.up.gov.in/src_trans_int",
+        "Cookie": cookie,
     }
-    cookie = os.environ.get("SMARTPDS_COOKIE")
-    if cookie:
-        headers["Cookie"] = cookie
 
     payload = {
         "month": str(month),
         "year": str(year),
         "src_no": str(rc_id),
-        "captcha": "000000",
-        "salt": "00000000-0000-0000-0000-000000000000",
+        "captcha": captcha,
+        "salt": salt,
     }
-    r = requests.post(SRC_TRANS_ENDPOINT, headers=headers, json=payload, timeout=MEMBER_TIMEOUT)
-    r.raise_for_status()
-    data = r.json()
-    if str(data.get("respcode")) != "200":
-        return []
-    members = data.get("beneficaryMemberList") or []
-    return [m.get("member_name_en") or "" for m in members if (m.get("member_name_en") or "").strip()]
+
+    last_error = None
+
+    for attempt in range(API_RETRIES + 1):
+
+        try:
+
+            response = requests.post(
+                SRC_TRANS_ENDPOINT,
+                headers=headers,
+                json=payload,
+                timeout=MEMBER_TIMEOUT
+            )
+
+            response.raise_for_status()
+
+            data = response.json()
+
+            if str(data.get("respcode")) != "200":
+                raise RuntimeError(
+                    data.get("respmsg")
+                    or "SRC member API failed"
+                )
+
+            members = data.get("beneficaryMemberList")
+
+            if not isinstance(members, list):
+                raise RuntimeError("Invalid member response")
+
+            names = []
+
+            for member in members:
+
+                name = str(
+                    member.get("member_name_en") or ""
+                ).strip()
+
+                if name and not _is_blank_name(name):
+                    names.append(name)
+
+            return list(dict.fromkeys(names))
+
+        except Exception as exc:
+
+            last_error = exc
+
+            if attempt < API_RETRIES:
+                time.sleep(1.5 * (attempt + 1))
+
+    raise RuntimeError(
+        f"SRC API Error for RC: {last_error}"
+    )
 
 
-def _suffix(rc: str) -> str:
-    return (rc or "").strip()[-2:]
+# ============================================================
+# 5. HINDI TO ROMAN TRANSLITERATION
+# ============================================================
 
-
-# ---------- देवनागरी → रोमन लिप्यंतरण ----------
-
-_VOWELS = {
-    "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri",
+VOWELS = {
+    "अ": "a", "आ": "a", "इ": "i", "ई": "i",
+    "उ": "u", "ऊ": "u", "ऋ": "ri",
     "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
 }
-_MATRAS = {
-    "ा": "aa", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri",
-    "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ं": "n", "ः": "h", "ँ": "n",
-}
-_CONSONANTS = {
-    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ng",
-    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "ny",
-    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
-    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
-    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
-    "य": "y", "र": "r", "ल": "l", "व": "v",
-    "श": "sh", "ष": "sh", "स": "s", "ह": "h", "ळ": "l",
-    "\u0958": "q", "\u0959": "kh", "\u095a": "g", "\u095b": "z",
-    "\u095c": "r", "\u095d": "rh", "\u095e": "f",
-    "ज़": "z", "ड़": "r", "ढ़": "rh", "फ़": "f", "क़": "q", "ग़": "g", "ख़": "kh",
-}
-_VIRAMA = "्"
-_NUQTA = "\u093c"
-_NUQTA_CONSONANTS = {
-    "ज": "z", "ड": "r", "ढ": "rh", "फ": "f", "क": "q", "ग": "g", "ख": "kh",
+
+MATRAS = {
+    "ा": "a", "ि": "i", "ी": "i",
+    "ु": "u", "ू": "u", "ृ": "ri",
+    "े": "e", "ै": "ai", "ो": "o",
+    "ौ": "au", "ं": "n", "ँ": "n",
+    "ः": "h",
 }
 
+CONSONANTS = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh",
+    "ङ": "ng", "च": "ch", "छ": "chh",
+    "ज": "j", "झ": "jh", "ञ": "ny",
+    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh",
+    "ण": "n", "त": "t", "थ": "th",
+    "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "ph", "ब": "b", "भ": "bh",
+    "म": "m", "य": "y", "र": "r",
+    "ल": "l", "व": "v",
+    "श": "sh", "ष": "sh", "स": "s", "ह": "h",
+    "ळ": "l",
+}
 
-def transliterate_hi(text: str) -> str:
-    text = (text or "").strip()
+NUQTA_MAP = {
+    "क": "q",
+    "ख": "kh",
+    "ग": "g",
+    "ज": "z",
+    "ड": "r",
+    "ढ": "rh",
+    "फ": "f",
+}
+
+VIRAMA = "्"
+NUQTA = "\u093c"
+
+
+def transliterate_hi(text):
+
+    text = unicodedata.normalize("NFC", str(text or ""))
+
     out = []
-    i, n = 0, len(text)
-    while i < n:
+    i = 0
+
+    while i < len(text):
+
         ch = text[i]
-        if ch in _NUQTA_CONSONANTS and i + 1 < n and text[i + 1] == _NUQTA:
-            out.append(_NUQTA_CONSONANTS[ch])
-            nxt = text[i + 2] if i + 2 < n else ""
-            if nxt == _VIRAMA:
-                i += 3
-                continue
-            if nxt in _MATRAS:
-                out.append(_MATRAS[nxt])
-                i += 3
-                continue
-            out.append("a")
+
+        if (
+            ch in NUQTA_MAP
+            and i + 1 < len(text)
+            and text[i + 1] == NUQTA
+        ):
+
+            out.append(NUQTA_MAP[ch])
             i += 2
-            continue
-        if ch in _CONSONANTS:
-            out.append(_CONSONANTS[ch])
-            nxt = text[i + 1] if i + 1 < n else ""
-            if nxt == _VIRAMA:
-                i += 2
+
+            if i < len(text) and text[i] == VIRAMA:
+                i += 1
                 continue
-            if nxt in _MATRAS:
-                out.append(_MATRAS[nxt])
-                i += 2
+
+            if i < len(text) and text[i] in MATRAS:
+                out.append(MATRAS[text[i]])
+                i += 1
                 continue
+
             out.append("a")
-            i += 1
             continue
-        if ch in _VOWELS:
-            out.append(_VOWELS[ch])
+
+        if ch in CONSONANTS:
+
+            out.append(CONSONANTS[ch])
             i += 1
+
+            if i < len(text) and text[i] == VIRAMA:
+                i += 1
+                continue
+
+            if i < len(text) and text[i] in MATRAS:
+                out.append(MATRAS[text[i]])
+                i += 1
+                continue
+
+            out.append("a")
             continue
-        if ch in _MATRAS:
-            i += 1
-            continue
-        if ch.isalnum():
-            out.append(ch)
+
+        if ch in VOWELS:
+            out.append(VOWELS[ch])
+
+        elif ch in MATRAS:
+            out.append(MATRAS[ch])
+
+        elif ch.isalnum():
+            out.append(ch.lower())
+
         elif ch.isspace():
             out.append(" ")
+
         i += 1
+
     return "".join(out)
 
 
-def _norm_name(text: str) -> str:
-    return re.sub(r"[^a-z ]", "", (text or "").lower()).strip()
+# ============================================================
+# 6. NAME NORMALIZATION
+# ============================================================
+
+def _norm_name(text):
+
+    text = str(text or "").lower().strip()
+
+    text = unicodedata.normalize("NFKD", text)
+
+    text = "".join(
+        ch for ch in text
+        if not unicodedata.combining(ch)
+    )
+
+    text = re.sub(r"[^a-z0-9 ]", " ", text)
+
+    text = re.sub(r"\s+", " ", text).strip()
+
+    return text
 
 
-def _partial_ratio(a: str, b: str) -> float:
-    if not a or not b:
-        return 0.0
-    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
-    best = 0.0
-    step = max(1, len(longer) - len(shorter) + 1)
-    for i in range(step):
-        window = longer[i:i + len(shorter)]
-        ratio = difflib.SequenceMatcher(None, shorter, window).ratio()
-        if ratio > best:
-            best = ratio
-    return best
+def _is_blank_name(name):
 
+    raw = str(name or "").strip()
 
-def name_similarity(hindi_name: str, english_name: str) -> float:
-    a = _norm_name(transliterate_hi(hindi_name))
-    b = _norm_name(english_name)
-    if not a or not b:
-        return 0.0
-    full = difflib.SequenceMatcher(None, a, b).ratio()
-    partial = _partial_ratio(a, b)
-    return max(full, partial)
-
-
-NAME_MATCH_THRESHOLD = 0.62
-NAME_MATCH_MARGIN = 0.18
-FIELD_STRONG_THRESHOLD = 0.62
-FIELD_WEIGHTS = (0.6, 0.4)
-
-_BLANK_NAME_TOKENS = {"na", "nil", "null", "none", "-", "0", "x", "xx", "xxx", "nd", "notavailable"}
-
-
-def _is_blank_name(name) -> bool:
-    raw = (name or "").strip()
     if not raw:
         return True
+
     if any("\u0900" <= ch <= "\u097f" for ch in raw):
         return False
-    v = re.sub(r"[^a-z0-9]", "", raw.lower())
-    return (not v) or v in _BLANK_NAME_TOKENS
 
+    normalized = re.sub(
+        r"[^a-z0-9]",
+        "",
+        raw.lower()
+    )
+
+    return normalized in BLANK_NAMES
+
+
+def _normalized_for_matching(name):
+
+    name = str(name or "").strip()
+
+    if _is_blank_name(name):
+        return ""
+
+    if any("\u0900" <= ch <= "\u097f" for ch in name):
+        name = transliterate_hi(name)
+
+    return _norm_name(name)
+
+
+# ============================================================
+# 7. IMPROVED NAME SIMILARITY
+# ============================================================
+
+def name_similarity(hindi_name, english_name):
+
+    a = _normalized_for_matching(hindi_name)
+    b = _normalized_for_matching(english_name)
+
+    if not a or not b:
+        return 0.0
+
+    if a == b:
+        return 1.0
+
+    full = difflib.SequenceMatcher(
+        None, a, b
+    ).ratio()
+
+    # Compare individual name tokens.
+    tokens_a = a.split()
+    tokens_b = b.split()
+
+    token_scores = []
+
+    for token_a in tokens_a:
+
+        best = max(
+            (
+                difflib.SequenceMatcher(
+                    None, token_a, token_b
+                ).ratio()
+                for token_b in tokens_b
+            ),
+            default=0.0
+        )
+
+        token_scores.append(best)
+
+    token_score = (
+        sum(token_scores) / len(token_scores)
+        if token_scores else 0.0
+    )
+
+    return max(full, token_score)
+
+
+# ============================================================
+# 8. STRONG NAME MATCH
+# ============================================================
 
 def _best_member_score(name, members):
-    if not members or _is_blank_name(name):
+
+    if _is_blank_name(name) or not members:
         return 0.0
-    return max(name_similarity(name, m) for m in members)
+
+    return max(
+        name_similarity(name, member)
+        for member in members
+    )
 
 
 def _is_strong_field_match(name, members):
+
     if _is_blank_name(name) or not members:
         return False
-    norm_name = _norm_name(transliterate_hi(name))
-    if not norm_name:
+
+    normalized_name = _normalized_for_matching(name)
+
+    if not normalized_name:
         return False
-    best_score, best_member = 0.0, ""
-    for m in members:
-        s = name_similarity(name, m)
-        if s > best_score:
-            best_score, best_member = s, m
-    if best_score < FIELD_STRONG_THRESHOLD:
+
+    best_member = max(
+        members,
+        key=lambda member: name_similarity(name, member)
+    )
+
+    normalized_member = _normalized_for_matching(best_member)
+
+    if not normalized_member:
         return False
-    norm_member = _norm_name(best_member)
-    return bool(norm_member) and norm_member[0] == norm_name[0]
+
+    score = name_similarity(name, best_member)
+
+    if score < NAME_MATCH_THRESHOLD:
+        return False
+
+    # First-letter protection
+    if normalized_name[0] != normalized_member[0]:
+        return False
+
+    return True
 
 
-def _candidate_scores(kr, c, member_cache):
-    members = member_cache.get(kr["rc_id"], [])
-    s_head = _best_member_score(c["head_name"], members)
-    s_father = _best_member_score(c["father_husband"], members)
-    fields = (c["head_name"], c["father_husband"])
-    strong = sum(1 for name in fields if _is_strong_field_match(name, members))
-    composite = FIELD_WEIGHTS[0] * s_head + FIELD_WEIGHTS[1] * s_father
-    return strong, composite, s_head
+# ============================================================
+# 9. CANDIDATE SCORING
+# ============================================================
 
+def _candidate_scores(kr, card, member_cache):
 
-def _resolve_by_members(candidates, c, member_cache):
-    scored = sorted(
-        ((kr, *_candidate_scores(kr, c, member_cache)) for kr in candidates),
-        key=lambda t: (-t[1], -t[2]),
+    members = member_cache.get(kr["rc_id"])
+
+    if members is None:
+        return None
+
+    head_name = card.get("head_name") or ""
+    father_name = card.get("father_husband") or ""
+
+    head_available = not _is_blank_name(head_name)
+    father_available = not _is_blank_name(father_name)
+
+    if not head_available or not father_available:
+        return None
+
+    head_score = _best_member_score(head_name, members)
+
+    father_score = _best_member_score(father_name, members)
+
+    head_strong = _is_strong_field_match(
+        head_name, members
     )
-    best_kr, best_strong, best_composite, best_head_score = scored[0]
-    if len(scored) > 1:
-        _, second_strong, second_composite, _ = scored[1]
-    else:
-        second_strong, second_composite = -1, 0.0
 
-    confident = best_strong >= 1 and (
-        best_strong > second_strong
-        or (best_strong == second_strong and (best_composite - second_composite) >= NAME_MATCH_MARGIN)
+    father_strong = _is_strong_field_match(
+        father_name, members
     )
-    if confident:
-        return best_kr, best_head_score
-    return None, best_head_score
 
+    strong_count = int(head_strong) + int(father_strong)
+
+    composite = (
+        FIELD_WEIGHTS[0] * head_score
+        + FIELD_WEIGHTS[1] * father_score
+    )
+
+    return {
+        "strong_count": strong_count,
+        "composite": composite,
+        "head_score": head_score,
+        "father_score": father_score,
+        "head_strong": head_strong,
+        "father_strong": father_strong,
+        "both_strong": head_strong and father_strong,
+    }
+
+
+# ============================================================
+# 10. FINAL CANDIDATE RESOLUTION
+# ============================================================
+
+def _resolve_by_members(candidates, card, member_cache):
+
+    scored = []
+
+    for kr in candidates:
+
+        scores = _candidate_scores(
+            kr, card, member_cache
+        )
+
+        if scores is not None:
+
+            scored.append((kr, scores))
+
+    if not scored:
+        return None, None
+
+    scored.sort(
+        key=lambda item: (
+            -item[1]["strong_count"],
+            -item[1]["composite"]
+        )
+    )
+
+    best_kr, best = scored[0]
+
+    # Both available fields must match.
+    if not best["both_strong"]:
+        return None, best
+
+    if len(scored) == 1:
+        return best_kr, best
+
+    second_kr, second = scored[1]
+
+    # If another candidate also matches both names,
+    # do not automatically select one without a safe margin.
+    if second["both_strong"]:
+
+        difference = (
+            best["composite"] - second["composite"]
+        )
+
+        if difference < NAME_MATCH_MARGIN:
+            return None, best
+
+    return best_kr, best
+
+
+# ============================================================
+# 11. MAIN MATCHING ENGINE
+# ============================================================
 
 def match_cards(cards, kr_records, month=None, year=None):
+
     index = {}
+
+    # Build Key Register index
     for kr in kr_records:
-        key = (_suffix(kr["rc_id"]), kr["scheme"], int(kr["units"] or 0))
+
+        suffix = str(kr["rc_id"]).strip()[-2:]
+
+        scheme = normalize_scheme(kr.get("scheme"))
+
+        units = normalize_units(kr.get("units"))
+
+        key = (suffix, scheme, units)
+
         index.setdefault(key, []).append(kr)
 
     prepared = []
+
     needed_rc_ids = set()
-    for c in cards:
-        masked = c["ration_card_no"]
+
+    # --------------------------------------------------------
+    # PASS 1: Candidate Selection
+    # --------------------------------------------------------
+
+    for card in cards:
+
+        masked = str(
+            card.get("ration_card_no") or ""
+        ).strip()
+
         suffix = masked[-2:] if len(masked) >= 2 else masked
-        units = int(re.sub(r"\D", "", c.get("units") or "0") or 0)
-        scheme = normalize_scheme(c.get("card_type") or "")
 
-        candidates = index.get((suffix, scheme, units), [])
-        if not candidates:
-            loose = []
-            for (sf, sc, un), lst in index.items():
-                if sf == suffix and un == units:
-                    loose.extend(lst)
-            candidates = loose
+        units = normalize_units(card.get("units"))
 
-        prepared.append((c, scheme, candidates))
-        if len(candidates) > 1 and month and year:
-            needed_rc_ids.update(kr["rc_id"] for kr in candidates)
+        scheme = normalize_scheme(
+            card.get("card_type")
+        )
+
+        candidates = index.get(
+            (suffix, scheme, units),
+            []
+        )
+
+        prepared.append((card, scheme, candidates))
+
+        # Verify every candidate, including single candidate.
+        for kr in candidates:
+            needed_rc_ids.add(kr["rc_id"])
+
+    # --------------------------------------------------------
+    # PASS 2: Fetch Member Names
+    # --------------------------------------------------------
 
     member_cache = {}
+    api_errors = {}
+
     if needed_rc_ids:
-        with ThreadPoolExecutor(max_workers=MEMBER_FETCH_CONCURRENCY) as ex:
-            futures = {ex.submit(fetch_rc_members, rc, month, year): rc for rc in needed_rc_ids}
-            for fut in as_completed(futures):
-                rc = futures[fut]
-                try:
-                    member_cache[rc] = fut.result()
-                except Exception:
-                    member_cache[rc] = []
+
+        if not month or not year:
+
+            for rc in needed_rc_ids:
+                api_errors[rc] = "Month/year missing"
+
+        else:
+
+            with ThreadPoolExecutor(
+                max_workers=MEMBER_FETCH_CONCURRENCY
+            ) as executor:
+
+                futures = {
+                    executor.submit(
+                        fetch_rc_members,
+                        rc,
+                        month,
+                        year
+                    ): rc
+
+                    for rc in needed_rc_ids
+                }
+
+                for future in as_completed(futures):
+
+                    rc = futures[future]
+
+                    try:
+
+                        member_cache[rc] = future.result()
+
+                    except Exception as exc:
+
+                        api_errors[rc] = str(exc)
+
+    # --------------------------------------------------------
+    # PASS 3: Final Verification
+    # --------------------------------------------------------
 
     results = []
-    for c, scheme, candidates in prepared:
-        masked = c["ration_card_no"]
+
+    for card, scheme, candidates in prepared:
+
         matched = None
         ambiguous = False
+
         name_score = None
+        father_score = None
+
         match_via = ""
-        if len(candidates) == 1:
-            matched = candidates[0]
-            match_via = "direct"
-        elif len(candidates) > 1:
-            matched, name_score = _resolve_by_members(candidates, c, member_cache)
+
+        if not candidates:
+
+            status = "UNMATCHED"
+
+            reason = "No candidate found"
+
+        elif any(
+            kr["rc_id"] in api_errors
+            for kr in candidates
+        ):
+
+            status = "API_ERROR"
+
+            reason = "One or more candidate APIs failed"
+
+        elif (
+            _is_blank_name(card.get("head_name"))
+            or _is_blank_name(card.get("father_husband"))
+        ):
+
+            status = "PENDING_VERIFICATION"
+
+            reason = "Head/Father name missing"
+
+        else:
+
+            matched, scores = _resolve_by_members(
+                candidates,
+                card,
+                member_cache
+            )
+
             if matched:
+
+                status = "VERIFIED_MATCH"
+
+                reason = "Head and Father/Husband both matched"
+
                 match_via = "member_name"
-            else:
+
+                name_score = round(
+                    scores["head_score"], 3
+                )
+
+                father_score = round(
+                    scores["father_score"], 3
+                )
+
+            elif len(candidates) > 1:
+
+                status = "AMBIGUOUS"
+
                 ambiguous = True
 
-        debug_bits = []
-        for kr in candidates[:6]:
-            members = member_cache.get(kr["rc_id"], [])
-            sim = _best_member_score(c["head_name"], members)
-            names_txt = "/".join(members) if members else "(कोई member नाम नहीं मिला)"
-            debug_bits.append(f"{kr['rc_id']}:{names_txt}({sim:.2f})")
-        candidates_debug = " | ".join(debug_bits)
+                reason = "No uniquely verified candidate"
+
+                if scores:
+
+                    name_score = round(
+                        scores["head_score"], 3
+                    )
+
+                    father_score = round(
+                        scores["father_score"], 3
+                    )
+
+            else:
+
+                status = "PENDING_VERIFICATION"
+
+                reason = "Single candidate failed name verification"
+
+                if scores:
+
+                    name_score = round(
+                        scores["head_score"], 3
+                    )
+
+                    father_score = round(
+                        scores["father_score"], 3
+                    )
 
         results.append({
-            "cr": c["cr"],
-            "masked_rc": masked,
-            "full_rc": matched["rc_id"] if matched else "",
-            "head_name": c["head_name"],
-            "father_husband": c["father_husband"],
-            "mother_name": c["mother_name"],
-            "units": c["units"],
-            "issue_date": c["issue_date"],
-            "card_type": scheme or c.get("card_type"),
+
+            "cr": card.get("cr"),
+
+            "masked_rc": card.get("ration_card_no"),
+
+            "full_rc": (
+                matched["rc_id"] if matched else ""
+            ),
+
+            "head_name": card.get("head_name"),
+
+            "father_husband": card.get("father_husband"),
+
+            # Mother name intentionally excluded from matching.
+
+            "units": card.get("units"),
+
+            "issue_date": card.get("issue_date"),
+
+            "card_type": scheme,
+
             "matched": bool(matched),
+
             "ambiguous": ambiguous,
+
+            "status": status,
+
+            "reason": reason,
+
             "match_via": match_via,
-            "name_score": round(name_score, 2) if name_score is not None else None,
+
+            "name_score": name_score,
+
+            "father_score": father_score,
+
             "candidates_count": len(candidates),
-            "candidates_debug": candidates_debug,
+
         })
+
     return results
