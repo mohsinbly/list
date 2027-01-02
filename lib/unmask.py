@@ -1,4 +1,4 @@
-"""NFSA मास्क्ड RC + SmartPDS Key Register → Full RC मैचिंग (3-दौर fallback सहित)।"""
+"""NFSA मास्क्ड RC + SmartPDS Key Register → Full RC मैचिंग (3-दौर + tie-break सहित)।"""
 from __future__ import annotations
 
 import os
@@ -98,6 +98,8 @@ def fetch_rc_members(rc_id, month, year, retries=MEMBER_FETCH_RETRIES):
 def _suffix(rc: str) -> str:
     return (rc or "").strip()[-2:]
 
+
+# ---------- देवनागरी → रोमन लिप्यंतरण ----------
 
 _VOWELS = {
     "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri",
@@ -259,11 +261,6 @@ def _candidate_scores(kr, c, member_cache):
 
 
 def _resolve_by_members(candidates, c, member_cache):
-    """
-    पहला दौर — सख्त शर्तों से resolve करो:
-    - दोनों fields का संतुलन (एक strong, दूसरा moderate)
-    - और margin जाँचो
-    """
     scored = sorted(
         ((kr, *_candidate_scores(kr, c, member_cache)) for kr in candidates),
         key=lambda t: (-t[2], -t[1]),
@@ -289,16 +286,15 @@ def _resolve_by_members(candidates, c, member_cache):
 def _resolve_highest(candidates, c, member_cache):
     """
     तीसरा दौर — fallback:
-    - जो बच गए (ambiguous), उनमें से सबसे ऊँचा composite score वाला चुन लो
-    - चाहे शर्तें पूरी न हों — कोई candidate तो देना ही है
+    - पहले composite score (धारक + पिता/पति दोनों का weighted)
+    - बराबर हो तो head score (धारक)
+    - फिर भी बराबर हो तो strong count
     """
     scored = sorted(
         ((kr, *_candidate_scores(kr, c, member_cache)) for kr in candidates),
-        key=lambda t: (-t[2], -t[1]),
+        key=lambda t: (-t[2], -t[3], -t[1]),  # composite, head, strong
     )
     best_kr, best_strong, best_composite, best_head, best_father = scored[0]
-
-    # यदि सभी candidates के scores 0 हैं (member नाम नहीं मिला) तो भी पहला चुन लो
     return best_kr, best_head
 
 
@@ -342,7 +338,7 @@ def match_cards(cards, kr_records, month=None, year=None):
     results = []
     ambiguous_indices = []
 
-    # पहला दौर — सामान्य मैचिंग
+    # पहला दौर
     for idx, (c, scheme, candidates) in enumerate(prepared):
         masked = c["ration_card_no"]
         matched = None
@@ -393,7 +389,7 @@ def match_cards(cards, kr_records, month=None, year=None):
             "candidates_debug": candidates_debug,
         })
 
-    # तीसरा दौर — जो ambiguous बचे, उनमें सबसे ऊँचा composite score वाला चुन लो
+    # तीसरा दौर — जो ambiguous बचे, सबसे ऊँचा composite (दोनों fields) वाला चुन लो
     for idx in ambiguous_indices:
         c, scheme, candidates = prepared[idx]
         if not candidates:
