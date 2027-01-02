@@ -1,4 +1,4 @@
-"""NFSA मास्क्ड RC + SmartPDS Key Register → Full RC मैचिंग (सुधारित)।"""
+"""NFSA मास्क्ड RC + SmartPDS Key Register → Full RC मैचिंग (सुधारित — दोनों fields का संतुलन)।"""
 from __future__ import annotations
 
 import os
@@ -13,9 +13,9 @@ KEYREGISTER_ENDPOINT = "https://smartpds.up.gov.in/Epos_Spring/KeyRegister/getfp
 SRC_TRANS_ENDPOINT = "https://smartpds.up.gov.in/Epos_Spring/sdms/SRC_Trans_Int"
 
 TIMEOUT = (8, 30)
-MEMBER_TIMEOUT = (15, 30)          # बढ़ाया — member fetch fail कम हो
+MEMBER_TIMEOUT = (15, 30)
 MEMBER_FETCH_CONCURRENCY = 8
-MEMBER_FETCH_RETRIES = 2           # नया — retry
+MEMBER_FETCH_RETRIES = 2
 
 
 def normalize_scheme(value: str) -> str:
@@ -39,10 +39,8 @@ def fetch_key_register(fps_id, month, year, dist_code, afso_code):
         headers["Cookie"] = cookie
 
     payload = {
-        "month": str(month),
-        "year": str(year),
-        "dist_code": str(dist_code),
-        "afso_code": str(afso_code),
+        "month": str(month), "year": str(year),
+        "dist_code": str(dist_code), "afso_code": str(afso_code),
         "fps_id": str(fps_id),
     }
     r = requests.post(KEYREGISTER_ENDPOINT, headers=headers, json=payload, timeout=TIMEOUT)
@@ -65,7 +63,6 @@ def fetch_key_register(fps_id, month, year, dist_code, afso_code):
 
 
 def fetch_rc_members(rc_id, month, year, retries=MEMBER_FETCH_RETRIES):
-    """SRC_Trans_Int से एक RC के सभी member नाम (अंग्रेज़ी) — retry सहित।"""
     headers = {
         "Accept": "application/json, text/plain, */*",
         "Content-Type": "application/json",
@@ -77,14 +74,11 @@ def fetch_rc_members(rc_id, month, year, retries=MEMBER_FETCH_RETRIES):
         headers["Cookie"] = cookie
 
     payload = {
-        "month": str(month),
-        "year": str(year),
-        "src_no": str(rc_id),
+        "month": str(month), "year": str(year), "src_no": str(rc_id),
         "captcha": "000000",
         "salt": "00000000-0000-0000-0000-000000000000",
     }
 
-    last_error = None
     for attempt in range(retries + 1):
         try:
             r = requests.post(SRC_TRANS_ENDPOINT, headers=headers, json=payload, timeout=MEMBER_TIMEOUT)
@@ -94,8 +88,7 @@ def fetch_rc_members(rc_id, month, year, retries=MEMBER_FETCH_RETRIES):
                 return []
             members = data.get("beneficaryMemberList") or []
             return [m.get("member_name_en") or "" for m in members if (m.get("member_name_en") or "").strip()]
-        except Exception as e:
-            last_error = e
+        except Exception:
             if attempt < retries:
                 time.sleep(2 * (attempt + 1))
                 continue
@@ -105,8 +98,6 @@ def fetch_rc_members(rc_id, month, year, retries=MEMBER_FETCH_RETRIES):
 def _suffix(rc: str) -> str:
     return (rc or "").strip()[-2:]
 
-
-# ---------- देवनागरी → रोमन लिप्यंतरण ----------
 
 _VOWELS = {
     "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri",
@@ -215,10 +206,10 @@ def name_similarity(hindi_name: str, english_name: str) -> float:
 # ---------- थ्रेशोल्ड ----------
 
 NAME_MATCH_THRESHOLD = 0.62
-NAME_MATCH_MARGIN = 0.10          # घटाया (0.18 → 0.10)
+NAME_MATCH_MARGIN = 0.10
 FIELD_STRONG_THRESHOLD = 0.62
+MODERATE_FIELD_FLOOR = 0.45
 MIN_COMPOSITE_FLOOR = 0.45
-MODERATE_FIELD_FLOOR = 0.45       # घटाया (0.55 → 0.45)
 FIELD_WEIGHTS = (0.6, 0.4)
 
 _BLANK_NAME_TOKENS = {"na", "nil", "null", "none", "-", "0", "x", "xx", "xxx", "nd", "notavailable"}
@@ -268,34 +259,36 @@ def _candidate_scores(kr, c, member_cache):
 
 
 def _resolve_by_members(candidates, c, member_cache):
+    """
+    नियम:
+    - सबसे ऊँचा composite score वाला candidate चुनें
+    - लेकिन तभी, जब उसमें दोनों fields का संतुलन हो:
+      * कम-से-कम एक field strong (≥0.62) हो
+      * और दूसरा field भी moderate (≥0.45) हो
+    - यदि सिर्फ एक field strong है और दूसरा बहुत कम → ambiguous (गलत मैच से बचाव)
+    """
     scored = sorted(
         ((kr, *_candidate_scores(kr, c, member_cache)) for kr in candidates),
-        key=lambda t: (-t[1], -t[2]),
+        key=lambda t: (-t[2], -t[1]),
     )
     best_kr, best_strong, best_composite, best_head, best_father = scored[0]
+
+    # दोनों fields का संतुलन जाँचें
+    head_ok = best_head >= MODERATE_FIELD_FLOOR
+    father_ok = best_father >= MODERATE_FIELD_FLOOR
+    at_least_one_strong = best_head >= FIELD_STRONG_THRESHOLD or best_father >= FIELD_STRONG_THRESHOLD
+    both_fields_balanced = head_ok and father_ok and at_least_one_strong
+
+    if not both_fields_balanced:
+        return None, best_head
+
+    # यदि एक से अधिक candidates हैं, तो margin जाँचें
     if len(scored) > 1:
         _, second_strong, second_composite, _, _ = scored[1]
-    else:
-        second_strong, second_composite = -1, 0.0
+        if best_composite - second_composite < NAME_MATCH_MARGIN:
+            return None, best_head
 
-    both_moderate = (
-        best_strong == 0
-        and best_head >= MODERATE_FIELD_FLOOR
-        and best_father >= MODERATE_FIELD_FLOOR
-    )
-    effective_strong = best_strong + (1 if both_moderate else 0)
-
-    confident = (
-        effective_strong >= 1
-        and best_composite >= MIN_COMPOSITE_FLOOR
-        and (
-            effective_strong > second_strong
-            or (effective_strong == second_strong and (best_composite - second_composite) >= NAME_MATCH_MARGIN)
-        )
-    )
-    if confident:
-        return best_kr, best_head
-    return None, best_head
+    return best_kr, best_head
 
 
 def match_cards(cards, kr_records, month=None, year=None):
